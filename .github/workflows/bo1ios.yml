@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   ipa:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 360
     env:
       DATA_REPO: ${{ vars.GAME_DATA_REPO }}
