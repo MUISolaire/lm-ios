@@ -74,6 +74,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           log="$RUNNER_TEMP/out/bo1ios-build-${{ github.run_number }}.log"
           set +e
+          sed -i '' 's/-DDISH_BUILD_D3D9TEST=OFF/-DDISH_BUILD_D3D9TEST=OFF -DCMAKE_HAVE_LIBC_PTHREAD=1/' ci/build_ios.sh
           ci/build_ios.sh --game "$RUNNER_TEMP/bo1" > "$log" 2>&1
           status=$?
           set -e
@@ -82,6 +83,7 @@ jobs:
           grep -E "(error|warning):|FAILED:|error\[|panicked" "$log" | grep -v "generated/" | head -300 || true
           tail -5 "$log" | grep -v "generated/" || true
           grep -n -A15 "CMake Error" "$log" | grep -v "generated/" | head -80 || true
+          [ -f build/ios-xcode/CMakeFiles/CMakeConfigureLog.yaml ] && grep -n -i -B3 -A30 "thread" build/ios-xcode/CMakeFiles/CMakeConfigureLog.yaml | grep -v "generated/" | head -150 || true
           exit $status
 
       - name: Package the IPA
