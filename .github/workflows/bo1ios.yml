@@ -1,0 +1,104 @@
+# BO1iOS (Call of Duty: Black Ops, PC) for iPhone: an unsigned IPA recompiled from YOUR BlackOps.exe and binkw32.dll.
+# Source: https://github.com/OMetaVR/BO1iOS, checked out at the commit given when the run starts.
+#
+# Same two-repository setup as ios.yml (docs/IOS.md):
+#  - this repository (public) holds only source code and runs the workflow;
+#  - the PRIVATE data repository (variable GAME_DATA_REPO) holds BlackOps.exe and binkw32.dll (release "bo1-game-data")
+#    and receives the IPA and the full build log (release "bo1ios-<run number>").
+# Nothing derived from the game goes into this repository: no artifacts, no releases, and the public log shows no
+# generated code (lines about it are only counted; the full log goes to the private data repository).
+name: BO1iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      bo1ios_ref:
+        description: "OMetaVR/BO1iOS commit, tag or branch"
+        default: fa965aeec8c839a9e9627bb6748a684f9e3ef166
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 360
+    env:
+      DATA_REPO: ${{ vars.GAME_DATA_REPO }}
+      GH_TOKEN: ${{ secrets.GAME_DATA_TOKEN || secrets.LM }}
+      TAG: bo1ios-${{ github.run_number }}
+    steps:
+      - name: Check the data repository
+        run: |
+          if [ -z "$DATA_REPO" ] || [ -z "$GH_TOKEN" ]; then
+            echo "::error::Set the repository variable GAME_DATA_REPO and the token secret."
+            exit 1
+          fi
+          vis=$(gh repo view "$DATA_REPO" --json visibility -q .visibility)
+          echo "data repository visibility: $vis"
+          if [ "$vis" != "PRIVATE" ]; then
+            echo "::error::The data repository must be private: it holds your game files and the IPA."
+            exit 1
+          fi
+
+      - name: Get BO1iOS source
+        uses: actions/checkout@v4
+        with:
+          repository: OMetaVR/BO1iOS
+          ref: ${{ inputs.bo1ios_ref }}
+          path: bo1ios
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Get BlackOps.exe and binkw32.dll (private data repository)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bo1"
+          gh release download bo1-game-data --repo "$DATA_REPO" -p BlackOps.exe -p binkw32.dll -D "$RUNNER_TEMP/bo1" --clobber
+          for f in BlackOps.exe binkw32.dll; do
+            echo "$f: $(stat -f %z "$RUNNER_TEMP/bo1/$f") bytes, SHA-256 $(shasum -a 256 "$RUNNER_TEMP/bo1/$f" | cut -d' ' -f1)"
+          done
+
+      - name: Tools (Xcode, Ninja, Rust)
+        run: |
+          xcodebuild -version
+          brew list ninja >/dev/null 2>&1 || brew install ninja
+          cmake --version | head -1
+          cargo --version
+          sysctl -n hw.ncpu hw.memsize
+
+      - name: Build (recompile your BlackOps.exe, then the app)
+        id: build
+        working-directory: bo1ios
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          log="$RUNNER_TEMP/out/bo1ios-build-${{ github.run_number }}.log"
+          set +e
+          ci/build_ios.sh --game "$RUNNER_TEMP/bo1" > "$log" 2>&1
+          status=$?
+          set -e
+          gen=$(grep -c "generated/" "$log" || true)
+          echo "build exit status $status; $gen log lines mention generated game code (see the private build log)"
+          grep -E "(error|warning):|FAILED:|error\[|panicked" "$log" | grep -v "generated/" | head -300 || true
+          tail -5 "$log" | grep -v "generated/" || true
+          exit $status
+
+      - name: Package the IPA
+        run: |
+          ipa="bo1ios/build/BO1iOS.ipa"
+          test -f "$ipa" || { echo "::error::BO1iOS.ipa not found"; exit 1; }
+          ls -lh "$ipa"
+          cp "$ipa" "$RUNNER_TEMP/out/BO1iOS-${{ github.run_number }}.ipa"
+          ls -lh "$RUNNER_TEMP/out"
+
+      - name: Deliver to the private data repository
+        if: always() && steps.build.conclusion != 'skipped'
+        run: |
+          cd "$RUNNER_TEMP/out" 2>/dev/null || exit 0
+          ok="${{ job.status }}"
+          title="BO1iOS build ${{ github.run_number }}"
+          [ "$ok" = "success" ] || title="$title - FAILED (build log only)"
+          gh release create "$TAG" --repo "$DATA_REPO" --title "$title" \
+            --notes "BO1iOS (OMetaVR/BO1iOS@${{ inputs.bo1ios_ref }}) built by ${GITHUB_REPOSITORY}, run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Unsigned: install with SideStore, AltStore, Sideloadly or LiveContainer. Contains code translated from your BlackOps.exe: keep it to yourself." \
+            ./*
+          echo "Delivered to the private repository: release $TAG"
