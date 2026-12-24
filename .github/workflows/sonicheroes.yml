@@ -13,7 +13,7 @@ permissions:
   contents: read
 jobs:
   ipa:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 180
     env:
       DATA_REPO: ${{ vars.GAME_DATA_REPO }}
@@ -34,6 +34,7 @@ jobs:
       - name: Apply our iPhone fixes
         working-directory: heroes
         run: |
+          sed -i.bak -e s/dtk-macos-arm64/dtk-macos-x86_64/ -e s/5ba1fd76adf937847277a1ebe2238b698df0020c3dbbde23ecb126f00fb10353/84bcab745a070bb970cf4bc0d69ddce9f6a58d5de257999ccc8adfa1567d17c9/ setup/toolchain.json
           cat > "$RUNNER_TEMP/iphone.patch" <<'PATCH_END'
           diff --git a/runtime/src/menu.cpp b/runtime/src/menu.cpp
           index 62261c0..1ef562d 100644
