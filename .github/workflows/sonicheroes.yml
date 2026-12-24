@@ -31,6 +31,89 @@ jobs:
           ref: ${{ inputs.ref }}
           path: heroes
           persist-credentials: false
+      - name: Apply our iPhone fixes
+        working-directory: heroes
+        run: |
+          cat > "$RUNNER_TEMP/iphone.patch" <<'PATCH_END'
+          diff --git a/runtime/src/platform/android/render_vk.c b/runtime/src/platform/android/render_vk.c
+          index 11cbe0d..76e12ce 100644
+          --- a/runtime/src/platform/android/render_vk.c
+          +++ b/runtime/src/platform/android/render_vk.c
+          @@ -2174,8 +2174,15 @@ static void ios_wait_in_background(int w, int h) {
+           }
+           #endif
+           
+          +#ifdef SR_IOS
+          +int ios_fit_window(SDL_Window* win);  /* ios_scene.m */
+          +#endif
+          +
+           static void pump(void) {
+               SDL_Event e;
+          +#ifdef SR_IOS
+          +    if (ios_fit_window(g_win)) g_swap_bad = 1;
+          +#endif
+               int w = (int)g_ext.width, h = (int)g_ext.height;
+               if (!w) SDL_Vulkan_GetDrawableSize(g_win, &w, &h);
+               while (SDL_PollEvent(&e)) {
+          diff --git a/runtime/src/platform/ios/ios_scene.m b/runtime/src/platform/ios/ios_scene.m
+          index b9af88e..e235a38 100644
+          --- a/runtime/src/platform/ios/ios_scene.m
+          +++ b/runtime/src/platform/ios/ios_scene.m
+          @@ -4,6 +4,7 @@
+            * scenes and makes a plain UIWindow, which stays invisible without a scene. Info.plist declares one window
+            * scene (tools/ios_build.py); render_vk.c calls ios_attach_window() after SDL_CreateWindow, on the main thread. */
+           #import <UIKit/UIKit.h>
+          +#import <QuartzCore/QuartzCore.h>
+           #include <SDL.h>
+           #include <SDL_syswm.h>
+           #include "runtime.h"
+          @@ -34,3 +35,44 @@ void ios_attach_window(SDL_Window* win) {
+                          (double)w.screen.nativeScale);
+               }
+           }
+          +
+          +/* Keep the window filling the scene. At launch the scene can still be portrait, and a window whose frame was
+          + * set by hand is not resized when the scene turns to landscape: the picture then covers only part of the screen.
+          + * Called from the main thread's event pump; returns 1 when the size changed (the swapchain must be remade). */
+          +int ios_fit_window(SDL_Window* win) {
+          +    @autoreleasepool {
+          +        static CFTimeInterval next_check, next_ask;
+          +        CFTimeInterval now = CACurrentMediaTime();
+          +        if (now < next_check) return 0;
+          +        next_check = now + 0.1;
+          +        SDL_SysWMinfo info;
+          +        SDL_VERSION(&info.version);
+          +        if (!SDL_GetWindowWMInfo(win, &info)) return 0;
+          +        UIWindow* w = info.info.uikit.window;
+          +        UIWindowScene* scene = w.windowScene;
+          +        if (!scene || scene.activationState != UISceneActivationStateForegroundActive) return 0;
+          +        CGRect b = scene.coordinateSpace.bounds;
+          +        if (b.size.height > b.size.width) {
+          +            if (now >= next_ask) {
+          +                next_ask = now + 1.0;
+          +                [w.rootViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+          +                UIWindowSceneGeometryPreferencesIOS* g = [[UIWindowSceneGeometryPreferencesIOS alloc]
+          +                    initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
+          +                [scene requestGeometryUpdateWithPreferences:g errorHandler:^(NSError* e) {
+          +                    rt_log("[ios] landscape request: %s", e.localizedDescription.UTF8String);
+          +                }];
+          +            }
+          +            return 0;
+          +        }
+          +        UIView* v = w.rootViewController.view;
+          +        if (CGRectEqualToRect(w.frame, b) && (!v || CGSizeEqualToSize(v.bounds.size, b.size))) return 0;
+          +        rt_log("[ios] refit: window %.0f x %.0f at %.0f,%.0f -> scene %.0f x %.0f", w.frame.size.width,
+          +               w.frame.size.height, w.frame.origin.x, w.frame.origin.y, b.size.width, b.size.height);
+          +        w.frame = b;
+          +        v.frame = w.bounds;
+          +        [v setNeedsLayout];
+          +        [w layoutIfNeeded];
+          +        [v layoutIfNeeded];
+          +        return 1;
+          +    }
+          +}
+          PATCH_END
+          git apply --verbose "$RUNNER_TEMP/iphone.patch"
       - name: Get the program files
         env:
           GH_TOKEN: ${{ secrets.GAME_DATA_TOKEN || secrets.LM }}
