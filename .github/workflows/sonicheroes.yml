@@ -35,11 +35,78 @@ jobs:
         working-directory: heroes
         run: |
           cat > "$RUNNER_TEMP/iphone.patch" <<'PATCH_END'
+          diff --git a/runtime/src/menu.cpp b/runtime/src/menu.cpp
+          index 62261c0..1ef562d 100644
+          --- a/runtime/src/menu.cpp
+          +++ b/runtime/src/menu.cpp
+          @@ -55,7 +55,7 @@ void dev_stage_set(int key);
+           #define PIC_BLOOM 1
+           #define PIC_GRADE 1
+           #endif
+          -#if defined(__ANDROID__)  /* render_vk.c; iOS (the same renderer on MoltenVK) once tested there */
+          +#if defined(__ANDROID__) || defined(SR_IOS)  /* render_vk.c; iOS (the same renderer on MoltenVK) once tested there */
+           #define PIC_RES_RADIO 1
+           #define PIC_FSR 1
+           #define PIC_BLOOM 1
+          @@ -399,7 +399,11 @@ void tab_display() {
+           #ifdef PIC_RES_RADIO
+               heading("Resolution");
+               for (int r = 0; r < RES_MODES; r++) {
+          -        static const char* const names[RES_MODES] = {"1x  (640x528)", "1.5x  (960x792)", "2x  (1280x1056)"};
+          +        static const char* const names[RES_MODES] = {"1x  (640x528)", "1.5x  (960x792)", "2x  (1280x1056)",
+          +#ifdef SR_IOS
+          +            "2.5x  (iPhone native)", "3x  (supersampled)",
+          +#endif
+          +        };
+           #ifdef __SWITCH__
+                   static const char* const tips[RES_MODES] = {
+                       "The GameCube's own resolution: the fastest, best for playing without an overclock.",
+          @@ -409,9 +413,14 @@ void tab_display() {
+                   static const char* const tips[RES_MODES] = {
+                       "The GameCube's own resolution: the fastest and easiest on the battery.",
+                       "Sharper; needs more from the graphics chip.",
+          -            "Sharpest; needs a fast phone in busy races."};
+          +            "Sharpest; needs a fast phone in busy races.",
+          +#ifdef SR_IOS
+          +            "Drawn at the height of a Pro Max screen: one drawn line per screen line.",
+          +            "Drawn larger than the screen and scaled down: smoother edges, the most work for the phone.",
+          +#endif
+          +        };
+           #endif
+          -        if (r) ImGui::SameLine();
+          +        if (r && r != 3) ImGui::SameLine();
+                   if (radio(names[r], g_settings.resolution == r, tips[r])) {
+                       g_settings.resolution = r;
+                       settings_apply();
           diff --git a/runtime/src/platform/android/render_vk.c b/runtime/src/platform/android/render_vk.c
-          index 11cbe0d..76e12ce 100644
+          index 11cbe0d..c5f8eb6 100644
           --- a/runtime/src/platform/android/render_vk.c
           +++ b/runtime/src/platform/android/render_vk.c
-          @@ -2174,8 +2174,15 @@ static void ios_wait_in_background(int w, int h) {
+          @@ -41,7 +41,11 @@
+           void input_init(void);
+           void input_pump(void);
+           
+          +#ifdef SR_IOS
+          +#define EFB_SCALE 3  /* our build: up to 3x (settings.h RES_3X) */
+          +#else
+           #define EFB_SCALE 2
+          +#endif
+           static float g_s = EFB_SCALE;
+           #define SC(v) ((uint32_t)((float)(v) * g_s + 0.5f))
+           /* the wide screen modes (gx_render.h GX_XR_WIDE_K): X is also scaled by this frame's k; the EFB is
+          @@ -65,7 +69,11 @@ static float g_k = 1.0f;
+           #define XF_IMAGE_CHUNKS 12
+           #define XF_IMAGE_BYTES (XF_IMAGE_CHUNKS * GX_XFM_CHUNK * 4)
+           static const uint8_t k_xf_image_chunks[XF_IMAGE_CHUNKS] = {0, 1, 2, 3, 16, 17, 20, 21, 22, 23, 24, 25};
+          +#ifdef SR_IOS
+          +#define IMAGE_POOL (640u << 20)
+          +#else
+           #define IMAGE_POOL (384u << 20)
+          +#endif
+           #define PIPE_CACHE_FILE "vk_pipeline_cache.bin"
+           #define PIPE_KEYS_FILE "vk_pipeline_keys.bin"  /* every pipeline key seen, prebuilt at boot (prewarm_thread) */
+           #define PIPE_KEYS_MAGIC 0x314B5056u            /* "VPK1" */
+          @@ -2174,8 +2182,15 @@ static void ios_wait_in_background(int w, int h) {
            }
            #endif
            
@@ -144,6 +211,67 @@ jobs:
           +        return 1;
           +    }
           +}
+          diff --git a/runtime/src/settings.c b/runtime/src/settings.c
+          index 9bee833..e624b61 100644
+          --- a/runtime/src/settings.c
+          +++ b/runtime/src/settings.c
+          @@ -27,7 +27,11 @@ const char* settings_screen_name(int mode) {
+           }
+           
+           const char* settings_resolution_name(int res) {
+          -    static const char* const names[RES_MODES] = {"1x (640x528, fastest)", "1.5x (960x792)", "2x (1280x1056)"};
+          +    static const char* const names[RES_MODES] = {"1x (640x528, fastest)", "1.5x (960x792)", "2x (1280x1056)",
+          +#ifdef SR_IOS
+          +        "2.5x (iPhone native)", "3x (supersampled)",
+          +#endif
+          +    };
+               return res >= 0 && res < RES_MODES ? names[res] : "?";
+           }
+           
+          @@ -44,7 +48,13 @@ const char* settings_framerate_name(int mode) {
+               return mode >= 0 && mode < FR_MODES ? names[mode] : "?";
+           }
+           
+          -float settings_internal_scale(void) { return g_settings.resolution == RES_2X ? 2.0f : g_settings.resolution == RES_1_5X ? 1.5f : 1.0f; }
+          +float settings_internal_scale(void) {
+          +#ifdef SR_IOS
+          +    if (g_settings.resolution == RES_NATIVE) return 2.5f;
+          +    if (g_settings.resolution == RES_3X) return 3.0f;
+          +#endif
+          +    return g_settings.resolution == RES_2X ? 2.0f : g_settings.resolution == RES_1_5X ? 1.5f : 1.0f;
+          +}
+           
+           /* an aspect from 4:3 to 32:9, rounded so the EFB is a whole number of
+            * (even) pixels wide: 640 x k */
+          @@ -148,6 +158,12 @@ void settings_load(void) {
+                   g_settings.screen = SCREEN_FIT;
+                   g_settings.fullscreen = 1;
+               }
+          +#ifdef SR_IOS
+          +    else {  /* our build, first run: fill the phone's screen at its own resolution */
+          +        g_settings.screen = SCREEN_FIT;
+          +        g_settings.resolution = RES_NATIVE;
+          +    }
+          +#endif
+               const char* fr = getenv("SR_FRAMERATE");  /* testing: 0 = 60 fps, 1 = Auto, 2 = 30 fps (not saved unless changed in the menu) */
+               if (fr && atoi(fr) >= 0 && atoi(fr) < FR_MODES) g_settings.framerate = atoi(fr);
+               const char* pf = getenv("SR_FPS");  /* testing: the PC picture rate (pc_fps; 0 = the game's, -1 = unlimited) */
+          diff --git a/runtime/src/settings.h b/runtime/src/settings.h
+          index 5ffe5ec..ee1668e 100644
+          --- a/runtime/src/settings.h
+          +++ b/runtime/src/settings.h
+          @@ -45,7 +45,11 @@ enum { PC_FPS_UNLIMITED = -1 };
+           extern const int settings_pc_fps_presets[];
+           int settings_pc_fps_valid(int v);
+           
+          +#ifdef SR_IOS  /* our build: 2.5x = 1320 lines, the height of a Pro Max screen; 3x = drawn larger, scaled down */
+          +enum { RES_1X, RES_1_5X, RES_2X, RES_NATIVE, RES_3X, RES_MODES };
+          +#else
+           enum { RES_1X, RES_1_5X, RES_2X, RES_MODES };
+          +#endif
+           
+           enum { FOV_MIN = 80, FOV_MAX = 130 };
+           enum { CAM_SPEED_MIN = 50, CAM_SPEED_MAX = 200 };
           diff --git a/tools/ios_build.py b/tools/ios_build.py
           index 18e8f7e..8b16689 100644
           --- a/tools/ios_build.py
