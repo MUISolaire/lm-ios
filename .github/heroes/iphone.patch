@@ -1,0 +1,2020 @@
+diff --git a/runtime/src/gx_render.h b/runtime/src/gx_render.h
+index 8dd7b32..2056a25 100644
+--- a/runtime/src/gx_render.h
++++ b/runtime/src/gx_render.h
+@@ -78,6 +78,9 @@ typedef struct GxTexture {
+     uint8_t* rgba;            /* width*height*4, owned by the cache; NULL for EFB-copy targets */
+     int is_copy;              /* render target filled by an EFB copy */
+     uint32_t gen;             /* bumped when the pixels change (backend re-uploads) */
++#ifdef SR_IOS
++    void* hd;                 /* the texture pack's picture for it (platform/ios/ios_art.m), or NULL */
++#endif
+ } GxTexture;
+ 
+ typedef struct GxFrame {
+diff --git a/runtime/src/gx_texture.c b/runtime/src/gx_texture.c
+index 718da79..40bbd30 100644
+--- a/runtime/src/gx_texture.c
++++ b/runtime/src/gx_texture.c
+@@ -422,6 +422,9 @@ int gx_texture_lookup(int map) {
+     decode(t->rgba, src, (int)fmt, w, h, tlut, tfmt);
+     t->gen++;
+     dump_texture(t, (int)fmt, tfmt, addr);
++#ifdef SR_IOS
++    { void* hdtex_find(const uint8_t* rgba, uint32_t w, uint32_t h); t->hd = hdtex_find(t->rgba, w, h); }
++#endif
+     e->key = key;
+     e->hash = hsh;
+     e->full = hash_bytes(src, size) ^ th;
+diff --git a/runtime/src/main.c b/runtime/src/main.c
+index d46588c..ccc3d0b 100644
+--- a/runtime/src/main.c
++++ b/runtime/src/main.c
+@@ -128,6 +128,13 @@ int main(int argc, char** argv) {
+     { void netplay_init(void); netplay_init(); }
+     { void update_check_start(void); update_check_start(); }  /* newer release on GitHub? (banner) */  /* SR_RECORD / SR_REPLAY / SR_NET (they turn SR_DETCLOCK on) */
+ #ifdef SR_IOS
++    if (argc <= 1 && !getenv("SR_NOLAUNCHER")) {
++        void ios_launcher(void);  /* platform/ios/ios_launcher.m: the start screen, returns on Play */
++        void ios_art_start(void);  /* ios_art.m */
++        ios_launcher();
++        ios_art_start();
++        disc = platform_disc_path();  /* it may have been imported there */
++    }
+     if (argc <= 1) {  /* no image yet (a Sideloadly install starts empty): say where it goes, not just close */
+         FILE* f = fopen(disc, "rb");
+         if (!f) {
+diff --git a/runtime/src/menu.cpp b/runtime/src/menu.cpp
+index 62261c0..a56239f 100644
+--- a/runtime/src/menu.cpp
++++ b/runtime/src/menu.cpp
+@@ -24,6 +24,11 @@
+ #include <switch.h>
+ #endif
+ 
++#if defined(SR_IOS) && __has_include("roboto_font.h")
++#include "roboto_font.h"  /* made by the build recipe from Dear ImGui's misc/fonts/Roboto-Medium.ttf (Apache 2.0) */
++#define HAVE_ROBOTO 1
++#endif
++
+ extern "C" {
+ extern const char g_build_version[];
+ int mods_count(void);
+@@ -55,7 +60,7 @@ void dev_stage_set(int key);
+ #define PIC_BLOOM 1
+ #define PIC_GRADE 1
+ #endif
+-#if defined(__ANDROID__)  /* render_vk.c; iOS (the same renderer on MoltenVK) once tested there */
++#if defined(__ANDROID__) || defined(SR_IOS)  /* render_vk.c; iOS (the same renderer on MoltenVK) once tested there */
+ #define PIC_RES_RADIO 1
+ #define PIC_FSR 1
+ #define PIC_BLOOM 1
+@@ -83,7 +88,8 @@ constexpr float kFontSize = 19.0f;
+ 
+ /* two images: g_front is shown, the other is drawn by the helper thread; each with its content
+  * rectangle (x0, y0, x1, y1; empty when x0 >= x1), outside which it is transparent */
+-uint8_t g_img[2][OVERLAY_W * OVERLAY_H * 4];
++constexpr float kPx = (float)OVERLAY_PX_H / OVERLAY_H;  /* image pixels per layout unit */
++uint8_t g_img[2][OVERLAY_PX_W * OVERLAY_PX_H * 4];
+ int g_box[2][4];
+ int g_front;
+ unsigned g_version;
+@@ -150,15 +156,16 @@ void content_box(const ImDrawData* dd, int box[4]) {
+             if (vx0 >= vx1 || vy0 >= vy1) continue;
+             x0 = fminf(x0, vx0), y0 = fminf(y0, vy0), x1 = fmaxf(x1, vx1), y1 = fmaxf(y1, vy1);
+         }
++    x0 *= kPx, y0 *= kPx, x1 *= kPx, y1 *= kPx;
+     box[0] = (int)fmaxf(0.0f, floorf(x0) - 1);
+     box[1] = (int)fmaxf(0.0f, floorf(y0) - 1);
+-    box[2] = (int)fminf((float)OVERLAY_W, ceilf(x1) + 1);
+-    box[3] = (int)fminf((float)OVERLAY_H, ceilf(y1) + 1);
++    box[2] = (int)fminf((float)OVERLAY_PX_W, ceilf(x1) + 1);
++    box[3] = (int)fminf((float)OVERLAY_PX_H, ceilf(y1) + 1);
+     if (box[0] >= box[2] || box[1] >= box[3]) box[0] = box[1] = box[2] = box[3] = 0;
+ }
+ 
+ void clear_box(uint8_t* img, const int b[4]) {
+-    for (int y = b[1]; y < b[3]; y++) memset(img + ((size_t)y * OVERLAY_W + b[0]) * 4, 0, (size_t)(b[2] - b[0]) * 4);
++    for (int y = b[1]; y < b[3]; y++) memset(img + ((size_t)y * OVERLAY_PX_W + b[0]) * 4, 0, (size_t)(b[2] - b[0]) * 4);
+ }
+ 
+ /* off the game's core and below the GP thread there (gx_fifo.c): it only uses spare time */
+@@ -177,7 +184,7 @@ int raster_thread(void*) {
+         uint64_t t0 = platform_now_ns();
+         uint8_t* img = g_img[j->buf];
+         clear_box(img, g_box[j->buf]);
+-        menu_raster(&j->dd, img, OVERLAY_W, OVERLAY_H);
++        menu_raster(&j->dd, img, OVERLAY_PX_W, OVERLAY_PX_H);
+         j->ms = (platform_now_ns() - t0) / 1e6;
+         std::lock_guard<std::mutex> lk(g_mx);
+         g_done = j;
+@@ -252,6 +259,13 @@ void setup_fonts() {
+             return;
+         }
+     }
++#elif defined(HAVE_ROBOTO)
++    ImFontConfig rc;
++    rc.FontDataOwnedByAtlas = false;
++    if (io.Fonts->AddFontFromMemoryTTF((void*)roboto_font, (int)roboto_font_len, kFontSize + 2.0f, &rc)) {
++        rt_log("[menu] font: Roboto");
++        return;
++    }
+ #else
+     static const char* const candidates[] = {"C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf",
+                                              "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"};
+@@ -279,6 +293,7 @@ void init() {
+     io.IniFilename = nullptr;
+     io.LogFilename = nullptr;
+     io.DisplaySize = ImVec2(OVERLAY_W, OVERLAY_H);
++    io.DisplayFramebufferScale = ImVec2(kPx, kPx);  /* glyphs are made at this density too */
+     io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_NoMouseCursorChange;
+     io.BackendFlags |= ImGuiBackendFlags_HasGamepad | ImGuiBackendFlags_RendererHasTextures;
+     io.BackendRendererName = "sonicheroes-software";
+@@ -360,6 +375,25 @@ static void touch_scroll() {
+ 
+ /* ---- tabs ---- */
+ void tab_display() {
++#ifdef SR_IOS
++    heading("Picture quality");
++    {
++        ImGui::PushID("quality");
++        for (int i = 0; i < QUALITY_PRESETS; i++) {
++            if (i && i != 4) ImGui::SameLine();
++            if (radio(k_quality[i].name, settings_quality() == i)) {
++                g_settings.res_pct = k_quality[i].pct;
++                g_settings.sharpness = k_quality[i].sharp;
++                settings_apply();
++            }
++        }
++        ImGui::PopID();
++        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
++        ImGui::SliderInt("Resolution scale", &g_settings.res_pct, RES_PCT_MIN, RES_PCT_MAX, "%d%%");
++        if (ImGui::IsItemDeactivatedAfterEdit()) settings_apply();
++        note("100% is the phone's own resolution. Lower is upscaled and sharpened with FSR (Sharpness, below).");
++    }
++#endif
+     heading("Screen");
+     static const int modes[3] = {SCREEN_4_3, SCREEN_WIDE, SCREEN_FIT};
+     static const char* const tips[3] = {
+@@ -396,10 +430,13 @@ void tab_display() {
+         g_settings.fov = 100;
+         settings_apply();
+     }
+-#ifdef PIC_RES_RADIO
++#if defined(PIC_RES_RADIO) && !defined(SR_IOS)
+     heading("Resolution");
+     for (int r = 0; r < RES_MODES; r++) {
+-        static const char* const names[RES_MODES] = {"1x  (640x528)", "1.5x  (960x792)", "2x  (1280x1056)"};
++        static const char* const names[RES_MODES] = {"1x  (640x528)", "1.5x  (960x792)", "2x  (1280x1056)",
++#ifdef SR_IOS
++#endif
++        };
+ #ifdef __SWITCH__
+         static const char* const tips[RES_MODES] = {
+             "The GameCube's own resolution: the fastest, best for playing without an overclock.",
+@@ -409,9 +446,14 @@ void tab_display() {
+         static const char* const tips[RES_MODES] = {
+             "The GameCube's own resolution: the fastest and easiest on the battery.",
+             "Sharper; needs more from the graphics chip.",
+-            "Sharpest; needs a fast phone in busy races."};
++            "Sharpest; needs a fast phone in busy races.",
++#ifdef SR_IOS
++            "Drawn at the height of a Pro Max screen: one drawn line per screen line.",
++            "Drawn larger than the screen and scaled down: smoother edges, the most work for the phone.",
++#endif
++        };
+ #endif
+-        if (r) ImGui::SameLine();
++        if (r && r != 3) ImGui::SameLine();
+         if (radio(names[r], g_settings.resolution == r, tips[r])) {
+             g_settings.resolution = r;
+             settings_apply();
+diff --git a/runtime/src/menu_raster.cpp b/runtime/src/menu_raster.cpp
+index 6db8632..608ab58 100644
+--- a/runtime/src/menu_raster.cpp
++++ b/runtime/src/menu_raster.cpp
+@@ -216,13 +216,19 @@ void menu_raster_textures(ImDrawData* dd) {
+ void menu_raster(const ImDrawData* dd, uint8_t* px, int w, int h) {
+     Target T{px, w, h};
+     const ImVec2 off = dd->DisplayPos;
++    const float s = dd->FramebufferScale.x > 0.0f ? dd->FramebufferScale.x : 1.0f;  /* pixels per unit */
++    auto px_vert = [s](ImDrawVert v) {
++        v.pos.x *= s;
++        v.pos.y *= s;
++        return v;
++    };
+     for (const ImDrawList* list : dd->CmdLists) {
+         const ImDrawVert* vtx = list->VtxBuffer.Data;
+         const ImDrawIdx* idx = list->IdxBuffer.Data;
+         for (const ImDrawCmd& cmd : list->CmdBuffer) {
+             if (cmd.UserCallback) continue;
+-            Clip c{(int)fmaxf(0.0f, cmd.ClipRect.x - off.x), (int)fmaxf(0.0f, cmd.ClipRect.y - off.y),
+-                   (int)fminf((float)w, cmd.ClipRect.z - off.x), (int)fminf((float)h, cmd.ClipRect.w - off.y)};
++            Clip c{(int)fmaxf(0.0f, (cmd.ClipRect.x - off.x) * s), (int)fmaxf(0.0f, (cmd.ClipRect.y - off.y) * s),
++                   (int)fminf((float)w, ceilf((cmd.ClipRect.z - off.x) * s)), (int)fminf((float)h, ceilf((cmd.ClipRect.w - off.y) * s))};
+             if (c.x0 >= c.x1 || c.y0 >= c.y1) continue;
+             const ImTextureData* td = (const ImTextureData*)(uintptr_t)cmd.GetTexID();
+             Tex tex{td, td && td->Format == ImTextureFormat_Alpha8};
+@@ -231,10 +237,11 @@ void menu_raster(const ImDrawData* dd, uint8_t* px, int w, int h) {
+             unsigned n = cmd.ElemCount;
+             for (unsigned i = 0; i + 3 <= n;) {
+                 if (is_rect(v, ix, n, i)) {
+-                    fill_rect(T, c, tex, v[ix[i]], v[ix[i + 2]]);
++                    fill_rect(T, c, tex, px_vert(v[ix[i]]), px_vert(v[ix[i + 2]]));
+                     i += 6;
+                 } else {
+-                    fill_tri(T, c, tex, &v[ix[i]], &v[ix[i + 1]], &v[ix[i + 2]]);
++                    const ImDrawVert t[3] = {px_vert(v[ix[i]]), px_vert(v[ix[i + 1]]), px_vert(v[ix[i + 2]])};
++                    fill_tri(T, c, tex, &t[0], &t[1], &t[2]);
+                     i += 3;
+                 }
+             }
+diff --git a/runtime/src/mods.c b/runtime/src/mods.c
+index f78254c..33671ad 100644
+--- a/runtime/src/mods.c
++++ b/runtime/src/mods.c
+@@ -191,6 +191,22 @@ static void read_order(const char* base) {
+     if (added || !f) write_order();
+ }
+ 
++#ifdef SR_IOS
++/* the start screen's Mods page, before the disc is opened; mods_build_fst reads the list again */
++void mods_scan(void) {
++    const char* base = platform_mods_dir();
++    mkdir(base, 0777);
++    snprintf(g_base, sizeof g_base, "%s", base);
++    g_nmods = 0;
++    read_order(base);
++    for (int m = 0; m < g_nmods; m++) {
++        char p[512];
++        snprintf(p, sizeof p, "%s/%s/mod.ini", base, g_names[m]);
++        ini_value(p, "name", g_titles[m], sizeof g_titles[m]);
++    }
++}
++#endif
++
+ /* ---- the rebuilt FST ---- */
+ typedef struct { const char* name; int is_dir; uint32_t parent, next, off, size; } Node;
+ 
+@@ -281,6 +297,7 @@ void mods_build_fst(uint8_t** fst_io, uint32_t* size_io) {
+     struct stat st;
+     if (!base || stat(base, &st) != 0 || !S_ISDIR(st.st_mode)) return;
+     snprintf(g_base, sizeof g_base, "%s", base);
++    g_nmods = 0;
+     read_order(base);
+     for (int m = 0; m < g_nmods; m++) {
+         char p[512], name[128], author[128], version[64];
+diff --git a/runtime/src/overlay.h b/runtime/src/overlay.h
+index bd6eb40..00c988a 100644
+--- a/runtime/src/overlay.h
++++ b/runtime/src/overlay.h
+@@ -14,12 +14,21 @@ extern "C" {
+ 
+ #define OVERLAY_W 1280
+ #define OVERLAY_H 720
++/* the image's own size in pixels; the menu is laid out in OVERLAY_W x OVERLAY_H units. iPhone: drawn at the
++ * screen's full height (18 Pro Max: 1320 lines), so it is not stretched */
++#ifdef SR_IOS
++#define OVERLAY_PX_W 2347
++#define OVERLAY_PX_H 1320
++#else
++#define OVERLAY_PX_W OVERLAY_W
++#define OVERLAY_PX_H OVERLAY_H
++#endif
+ 
+ enum { OV_UP = 1, OV_DOWN = 2, OV_LEFT = 4, OV_RIGHT = 8, OV_ACCEPT = 16, OV_BACK = 32, OV_MENU = 64, OV_TAB_L = 128, OV_TAB_R = 256 };
+ 
+ /* each input poll, with the OV_* buttons held: 1 while the game must see a neutral controller */
+ int overlay_input(unsigned held);
+-/* the overlay image (OVERLAY_W x OVERLAY_H RGBA, premultiplied alpha) or NULL when there is nothing to
++/* the overlay image (OVERLAY_PX_W x OVERLAY_PX_H RGBA, premultiplied alpha) or NULL when there is nothing to
+  * show; *version changes whenever the pixels do. box (may be NULL) gets the rectangle x0, y0, x1, y1
+  * outside which the image is transparent (all 0: nothing to draw) */
+ const uint8_t* overlay_image(unsigned* version, int box[4]);
+diff --git a/runtime/src/platform/android/render_vk.c b/runtime/src/platform/android/render_vk.c
+index 11cbe0d..b2f3cdb 100644
+--- a/runtime/src/platform/android/render_vk.c
++++ b/runtime/src/platform/android/render_vk.c
+@@ -33,6 +33,9 @@
+ #include "gx_shader_key.h"
+ #include "gx_spec_spv.h"     /* generated: tools/gen_shaders.py --vk (specialized fragment shaders) */
+ #include "overlay.h"
++#ifdef SR_IOS
++#include "../ios/ios_art.h"
++#endif
+ #include "runtime.h"
+ #include "settings.h"
+ #include "touch_android.h"
+@@ -41,7 +44,11 @@
+ void input_init(void);
+ void input_pump(void);
+ 
++#ifdef SR_IOS
++#define EFB_SCALE 3  /* our build: up to 3x (settings.h RES_3X) */
++#else
+ #define EFB_SCALE 2
++#endif
+ static float g_s = EFB_SCALE;
+ #define SC(v) ((uint32_t)((float)(v) * g_s + 0.5f))
+ /* the wide screen modes (gx_render.h GX_XR_WIDE_K): X is also scaled by this frame's k; the EFB is
+@@ -65,7 +72,11 @@ static float g_k = 1.0f;
+ #define XF_IMAGE_CHUNKS 12
+ #define XF_IMAGE_BYTES (XF_IMAGE_CHUNKS * GX_XFM_CHUNK * 4)
+ static const uint8_t k_xf_image_chunks[XF_IMAGE_CHUNKS] = {0, 1, 2, 3, 16, 17, 20, 21, 22, 23, 24, 25};
++#ifdef SR_IOS
++#define IMAGE_POOL (640u << 20)
++#else
+ #define IMAGE_POOL (384u << 20)
++#endif
+ #define PIPE_CACHE_FILE "vk_pipeline_cache.bin"
+ #define PIPE_KEYS_FILE "vk_pipeline_keys.bin"  /* every pipeline key seen, prebuilt at boot (prewarm_thread) */
+ #define PIPE_KEYS_MAGIC 0x314B5056u            /* "VPK1" */
+@@ -181,7 +192,10 @@ typedef struct VkImg {
+     uint32_t off, size, w, h;
+     int live;
+     uint32_t gen;
++    int hd;  /* iOS: holds a texture pack's picture */
+ } VkImg;
++#define HD_POOL (320u << 20)  /* iOS: of the image pool, at most this for texture packs */
++static uint32_t g_hd_pool;
+ static VkDeviceMemory g_pool_mem;
+ static uint32_t g_pool_type = UINT32_MAX;
+ static VkImg g_efb, g_depth, g_ov, g_dummy, g_icons;
+@@ -311,6 +325,7 @@ static void image_free(VkImg* t) {
+     vkDestroyImageView(g_dev, t->view, NULL);
+     vkDestroyImage(g_dev, t->img, NULL);
+     pool_free(t->off, t->size);
++    if (t->hd) g_hd_pool -= t->size;
+     t->live = 0;
+ }
+ 
+@@ -330,6 +345,32 @@ static void tex_destroy(int id) {
+     if (id < g_tex_cap) image_free(&g_tex[id]);
+ }
+ 
++#ifdef SR_IOS
++/* a texture pack's picture, once decoded, takes the place of the game's: a new image, and the old one freed when
++ * this slot comes round again (the frame before may still draw with it) */
++static VkImg g_old[2][64];
++static int g_nold[2];
++static void hd_swap(GxTexture* gt, VkImg* t) {
++    const uint8_t* px;
++    uint32_t w, h;
++    if (!gt->hd || t->hd || g_nold[g_slot] >= 64 || !hdtex_ready(gt->hd, &px, &w, &h)) return;
++    uint32_t bytes = w * h * 4;
++    if (g_stage_off + bytes > SLOT_STAGE || g_hd_pool + bytes > HD_POOL) return;
++    VkImg n;
++    image_make(&n, w, h, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 1);
++    n.hd = 1;
++    n.gen = t->gen;
++    g_hd_pool += n.size;
++    memcpy(g_smap[g_slot] + OFF_STAGE + g_stage_off, px, bytes);
++    to_layout(&n, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++    VkBufferImageCopy r = {OFF_STAGE + g_stage_off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
++    vkCmdCopyBufferToImage(g_cmd, g_sbuf[g_slot], n.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
++    g_stage_off = (g_stage_off + bytes + 255) & ~255u;
++    g_old[g_slot][g_nold[g_slot]++] = *t;
++    *t = n;
++}
++#endif
++
+ /* texture `id` exists and holds its current pixels; outside rendering (uploads are transfer commands) */
+ static VkImg* tex_prepare(int id) {
+     GxTexture* gt = gx_texture_get(id);
+@@ -354,6 +395,9 @@ static VkImg* tex_prepare(int id) {
+         g_stage_off = (g_stage_off + bytes + 255) & ~255u;
+         t->gen = gt->gen;
+     }
++#ifdef SR_IOS
++    if (!gt->is_copy) hd_swap(gt, t);
++#endif
+     if (t->layout == VK_IMAGE_LAYOUT_UNDEFINED || t->layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+         to_layout(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+     return t;
+@@ -742,6 +786,10 @@ static void device_setup(void);
+ static int g_portability;
+ #endif
+ 
++#ifdef SR_IOS
++void ios_show_hud(SDL_Window* win);
++#endif
++
+ static void vk_setup(void) {
+     unsigned n = 0;
+     SDL_Vulkan_GetInstanceExtensions(g_win, &n, NULL);
+@@ -785,6 +833,9 @@ static void vk_setup(void) {
+         rt_log("[vk] SR_VK_DRAWS: only draws %u-%u of each frame", g_draw_lo, g_draw_hi);
+     }
+     if (!SDL_Vulkan_CreateSurface(g_win, g_inst, &g_surf)) rt_fatal("[vk] surface: %s", SDL_GetError());
++#ifdef SR_IOS
++    ios_show_hud(g_win);  /* ios_scene.m */
++#endif
+     uint32_t nq = 0;
+     vkGetPhysicalDeviceQueueFamilyProperties(g_pd, &nq, NULL);
+     VkQueueFamilyProperties qf[16];
+@@ -1001,7 +1052,7 @@ static void device_setup(void) {
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0);
+     image_make(&g_depth, EFB_W, EFB_H, g_depth_fmt, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0);
+-    image_make(&g_ov, OVERLAY_W, OVERLAY_H, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0);
++    image_make(&g_ov, OVERLAY_PX_W, OVERLAY_PX_H, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0);
+     image_make(&g_dummy, 1, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0);
+     image_make(&g_icons, TOUCH_ATLAS_W, TOUCH_ATLAS_H, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0);
+ 
+@@ -1331,9 +1382,15 @@ static void post_image(VkImg* t, uint32_t w, uint32_t h, VkImageUsageFlags usage
+     image_make(t, w, h, VK_FORMAT_R8G8B8A8_UNORM, usage, 0);
+ }
+ 
++#ifdef SR_IOS
++static VkImg g_border;  /* the side picture (ios_art.m) */
++#endif
+ static void post_teardown(void) {
+     img_destroy(&g_scene);
+     img_destroy(&g_fsr);
++#ifdef SR_IOS
++    img_destroy(&g_border);
++#endif
+     for (int i = 0; i < 4; i++) img_destroy(&g_bl[i]);
+ }
+ 
+@@ -1417,6 +1474,60 @@ static void post_process(int in_race) {
+     g_tex_valid = 0;
+ }
+ 
++#ifdef SR_IOS
++/* the sides of a 16:9 or 4:3 picture on the wider screen (setting borders): the player's picture, or a soft glow
++ * of the game's own picture beside it. borders_prepare makes the images (outside rendering), borders_draw draws */
++static int g_bd;
++#define GLOW_W 80.0f
++#define GLOW_H 32.0f
++static void borders_prepare(const float px[4]) {
++    g_bd = 0;
++    if (px[0] < 4.0f || g_settings.borders == BORDERS_OFF) return;
++    const uint8_t* rgba;
++    uint32_t w, h;
++    if (g_settings.borders == BORDERS_PICTURE && ios_border_pixels(&rgba, &w, &h)) {
++        uint32_t bytes = w * h * 4;
++        if (!g_border.live && g_stage_off + bytes <= SLOT_STAGE) {
++            image_make(&g_border, w, h, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0);
++            memcpy(g_smap[g_slot] + OFF_STAGE + g_stage_off, rgba, bytes);
++            to_layout(&g_border, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++            VkBufferImageCopy r = {OFF_STAGE + g_stage_off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
++            vkCmdCopyBufferToImage(g_cmd, g_sbuf[g_slot], g_border.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
++            g_stage_off = (g_stage_off + bytes + 255) & ~255u;
++            to_layout(&g_border, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++        }
++        if (g_border.live) g_bd = BORDERS_PICTURE;
++        return;
++    }
++    for (int i = 0; i < 4; i++)
++        post_image(&g_bl[i], BL_W(i >> 1), BL_H(i >> 1), VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
++    blur_pass(&g_efb, (float)XSC(EFB_WIDTH), (float)SC(480), &g_bl[0], GLOW_W * 4, GLOW_H * 4, 0, 0);
++    blur_pass(&g_bl[0], GLOW_W * 4, GLOW_H * 4, &g_bl[2], GLOW_W, GLOW_H, 0, 0);
++    for (int k = 0; k < 2; k++) {
++        blur_pass(&g_bl[2], GLOW_W, GLOW_H, &g_bl[3], GLOW_W, GLOW_H, 1, 0);
++        blur_pass(&g_bl[3], GLOW_W, GLOW_H, &g_bl[2], GLOW_W, GLOW_H, 0, 1);
++    }
++    to_layout(&g_bl[2], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    g_bd = BORDERS_GLOW;
++}
++static void borders_draw(const float px[4]) {
++    if (!g_bd) return;
++    float W = (float)g_ext.width, H = (float)g_ext.height;
++    if (g_bd == BORDERS_PICTURE) {
++        float full[4] = {0, 0, W, H}, uv[4] = {0, 0, 1, 1};
++        quad(Q_TEX_OPAQUE, TGT_SWAP, 15, g_border.view, g_samp_lin, W, H, full, uv, NULL, NULL);
++        return;
++    }
++    /* mirrored at the picture's edge, so it carries on from what is there; darker, not to distract */
++    float part = px[0] / (px[2] - px[0]), u = GLOW_W / (float)g_bl[2].w, v = GLOW_H / (float)g_bl[2].h;
++    float dim[4] = {0.5f, 0.5f, 0.5f, 1.0f}, in = 0.5f / (float)g_bl[2].w, iv = 0.5f / (float)g_bl[2].h;
++    float l[4] = {0, px[1], px[0], px[3]}, luv[4] = {part * u, iv, in, v - iv};
++    float r[4] = {px[2], px[1], W, px[3]}, ruv[4] = {u - in, iv, u - part * u, v - iv};
++    quad(Q_TEX_OPAQUE, TGT_SWAP, 15, g_bl[2].view, g_samp_lin, W, H, l, luv, dim, NULL);
++    quad(Q_TEX_OPAQUE, TGT_SWAP, 15, g_bl[2].view, g_samp_lin, W, H, r, ruv, dim, NULL);
++}
++#endif
++
+ /* FSR 1 present: the EFB's sx,sy,sw,sh onto the screen's picture rect px (rounded here). EASU into g_fsr when
+  * the picture is bigger than the source (else a linear stretch), then RCAS onto the screen. 0 when off. */
+ static int fsr_present(uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh, float px[4]) {
+@@ -1446,6 +1557,9 @@ static int fsr_present(uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh, float
+     to_layout(&g_fsr, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+     barrier(g_simg[g_swap_idx], VK_IMAGE_ASPECT_COLOR_BIT, &g_slayout[g_swap_idx], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+     target_begin(g_sview[g_swap_idx], g_img_ext.width, g_img_ext.height, 1);
++#ifdef SR_IOS
++    borders_draw(px);
++#endif
+     /* 100% = AMD's strongest; each 50% less halves it */
+     float sharp[4] = {exp2f(-(float)(100 - g_settings.sharpness) / 50.0f), 0, 0, 0};
+     float last[4] = {0, 0, (float)(dw - 1), (float)(dh - 1)};
+@@ -1469,10 +1583,32 @@ static void present_picture(const GxCmd* c) {
+     float uv[4] = {(float)XSC(x) / EFB_W, sy / EFB_H, (float)XSC(x + w) / EFB_W, (sy + sh) / EFB_H};
+     float px[4];
+     picture_rect(aspect, px);
++#ifdef SR_IOS
++    {   /* the internal resolution is the screen's own: whole pixels, 1:1, so nothing is stretched */
++        float sw = (float)(XSC(x + w) - XSC(x));
++        if (fabsf(px[2] - px[0] - sw) < 3.0f && fabsf(px[3] - px[1] - sh) < 3.0f) {
++            px[0] = floorf(px[0]);
++            px[1] = floorf(px[1]);
++            px[2] = px[0] + sw;
++            px[3] = px[1] + sh;
++        }
++        static float logged_w;
++        if (logged_w != sw) {
++            logged_w = sw;
++            rt_log("[ios] game picture %.0fx%.0f drawn at %.1f,%.1f as %.1fx%.1f", sw, sh, px[0], px[1], px[2] - px[0], px[3] - px[1]);
++        }
++    }
++#endif
++#ifdef SR_IOS
++    borders_prepare(px);
++#endif
+     if (fsr_present(XSC(x), (uint32_t)sy, XSC(x + w) - XSC(x), (uint32_t)sh, px)) return;
+     to_layout(&g_efb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+     barrier(g_simg[g_swap_idx], VK_IMAGE_ASPECT_COLOR_BIT, &g_slayout[g_swap_idx], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+     target_begin(g_sview[g_swap_idx], g_img_ext.width, g_img_ext.height, 1);
++#ifdef SR_IOS
++    borders_draw(px);
++#endif
+     quad(Q_TEX_OPAQUE, TGT_SWAP, 15, g_efb.view, g_samp_lin, (float)g_ext.width, (float)g_ext.height, px, uv, NULL, NULL);
+     p_end_rendering(g_cmd);
+     to_layout(&g_efb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+@@ -1500,7 +1636,7 @@ static void draw_overlay_and_touch(void) {
+             g_ov_version = version;
+         } else if (g_stage_off + bytes <= SLOT_STAGE) {
+             uint8_t* dst = g_smap[g_slot] + OFF_STAGE + g_stage_off;
+-            for (uint32_t yy = 0; yy < uh; yy++) memcpy(dst + yy * uw * 4, img + ((size_t)(u[1] + yy) * OVERLAY_W + u[0]) * 4, uw * 4);
++            for (uint32_t yy = 0; yy < uh; yy++) memcpy(dst + yy * uw * 4, img + ((size_t)(u[1] + yy) * OVERLAY_PX_W + u[0]) * 4, uw * 4);
+             to_layout(&g_ov, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+             VkBufferImageCopy r = {OFF_STAGE + g_stage_off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {u[0], u[1], 0}, {uw, uh, 1}};
+             vkCmdCopyBufferToImage(g_cmd, g_sbuf[g_slot], g_ov.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+@@ -1514,6 +1650,14 @@ static void draw_overlay_and_touch(void) {
+     float W = (float)g_ext.width, H = (float)g_ext.height;
+     float ov[4];
+     picture_rect(16.0f / 9.0f, ov);  /* the menu keeps its own 16:9 shape */
++#ifdef SR_IOS
++    if (fabsf(ov[3] - ov[1] - OVERLAY_PX_H) < 2.0f) {  /* the image fits the screen 1:1: whole pixels, no filtering */
++        ov[0] = floorf(ov[0]);
++        ov[1] = floorf(ov[1]);
++        ov[2] = ov[0] + OVERLAY_PX_W;
++        ov[3] = ov[1] + OVERLAY_PX_H;
++    }
++#endif
+     touch_set_overlay_rect(ov[0], ov[1], ov[2], ov[3]);
+     TouchShape ts[16];
+     int nt = touch_shapes(ts, 16, (int)W, (int)H);
+@@ -1653,6 +1797,10 @@ static void slot_reclaim(unsigned slot) {
+         gx_texture_free(g_retired[slot][i]);
+     }
+     g_nretired[slot] = 0;
++#ifdef SR_IOS
++    for (int i = 0; i < g_nold[slot]; i++) image_free(&g_old[slot][i]);
++    g_nold[slot] = 0;
++#endif
+ }
+ 
+ static void efb_copy(const GxCmd* c, const GxUniforms* u) {
+@@ -1747,6 +1895,13 @@ static void device_teardown(void) {
+     if (g_pipes) memset(g_pipes, 0, g_pipes_cap * sizeof *g_pipes);
+     g_pipes_total = 0;
+     for (int i = 0; i < g_tex_cap; i++) img_destroy(&g_tex[i]);
++#ifdef SR_IOS
++    for (int k = 0; k < 2; k++) {
++        for (int i = 0; i < g_nold[k]; i++) img_destroy(&g_old[k][i]);
++        g_nold[k] = 0;
++    }
++    g_hd_pool = 0;
++#endif
+     for (int s = 0; s < 2; s++) {  /* textures waiting for their slot's fence: nothing on the GPU any more */
+         for (uint32_t i = 0; i < g_nretired[s]; i++) gx_texture_free(g_retired[s][i]);
+         g_nretired[s] = 0;
+@@ -2174,8 +2329,15 @@ static void ios_wait_in_background(int w, int h) {
+ }
+ #endif
+ 
++#ifdef SR_IOS
++int ios_fit_window(SDL_Window* win);  /* ios_scene.m */
++#endif
++
+ static void pump(void) {
+     SDL_Event e;
++#ifdef SR_IOS
++    if (ios_fit_window(g_win)) g_swap_bad = 1;
++#endif
+     int w = (int)g_ext.width, h = (int)g_ext.height;
+     if (!w) SDL_Vulkan_GetDrawableSize(g_win, &w, &h);
+     while (SDL_PollEvent(&e)) {
+diff --git a/runtime/src/platform/host/input_sdl.c b/runtime/src/platform/host/input_sdl.c
+index 92401c3..de89ac2 100644
+--- a/runtime/src/platform/host/input_sdl.c
++++ b/runtime/src/platform/host/input_sdl.c
+@@ -50,7 +50,11 @@ static uint8_t axis8(int v, int range) {  /* SDL axis -> GameCube 0x80 +- range
+  * move the cursor from about 20 of 100 and repeat fast while it is held, so with the old 12% square
+  * dead zone (which jumped straight to 12) a light touch on a loose pad stick raced through menus.
+  * A full push still gives the full range. */
++#ifdef SR_IOS
++#define STICK_DEAD 0.12  /* our build: Hall-effect sticks (EasySMX) rest close to centre */
++#else
+ #define STICK_DEAD 0.25
++#endif
+ static void stick8(int x, int y, uint8_t* ox, uint8_t* oy) {
+     double fx = x / 32767.0, fy = -y / 32767.0, m = sqrt(fx * fx + fy * fy);
+     if (m <= STICK_DEAD) return;
+@@ -216,6 +220,15 @@ static void read_gamepad(SDL_GameController* c, int port, GcPad* p) {
+             if (analog) *analog = 255;
+         }
+     }
++#ifdef SR_IOS
++    /* our build: LB, which the default map leaves free, presses L and R together (the touch L+R button) */
++    int lb_used = 0;
++    for (int i = 0; i < IN_PADS; i++) lb_used |= g_padsrc[i] == SDL_CONTROLLER_BUTTON_LEFTSHOULDER;
++    if (!lb_used && SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) {
++        p->buttons |= B_L | B_R;
++        p->trig_l = p->trig_r = 255;
++    }
++#endif
+     static int rumbling[PORTS];
+     if (g_rumble[port] != rumbling[port]) {
+         rumbling[port] = g_rumble[port];
+diff --git a/runtime/src/platform/ios/ios_art.h b/runtime/src/platform/ios/ios_art.h
+new file mode 100644
+index 0000000..3505895
+--- /dev/null
++++ b/runtime/src/platform/ios/ios_art.h
+@@ -0,0 +1,10 @@
++/* iOS pictures read from the app's Documents folder (ios_art.m): the side art beside a 16:9 or 4:3 picture, and
++ * HD texture packs. Called from C (gx_texture.c, render_vk.c). */
++#pragma once
++#include <stdint.h>
++void ios_art_start(void);  /* once, when Play is pressed: lists the texture pack, decodes the side picture */
++/* the chosen side picture, RGBA, or 0 */
++int ios_border_pixels(const uint8_t** px, uint32_t* w, uint32_t* h);
++/* the texture pack's picture for a decoded texture, or NULL; it is decoded in the background */
++void* hdtex_find(const uint8_t* rgba, uint32_t w, uint32_t h);
++int hdtex_ready(void* entry, const uint8_t** px, uint32_t* w, uint32_t* h);
+diff --git a/runtime/src/platform/ios/ios_art.m b/runtime/src/platform/ios/ios_art.m
+new file mode 100644
+index 0000000..a33c3dc
+--- /dev/null
++++ b/runtime/src/platform/ios/ios_art.m
+@@ -0,0 +1,218 @@
++/* iOS: pictures from the app's Documents folder.
++ *   borders.img               the side art (any picture type iOS reads), chosen on the start screen
++ *   textures/<any folders>/   an HD texture pack: <width>x<height>_<hash>.png, width and height the original's
++ *   textures_export/          the game's own textures under those names (setting dump_tex), to make a pack from
++ * The hash is of the decoded pixels, so a name stays the same from run to run. */
++#import <ImageIO/ImageIO.h>
++#import <UIKit/UIKit.h>
++#include <stdatomic.h>
++#include <stdlib.h>
++#include <string.h>
++#include "ios_art.h"
++#include "runtime.h"
++#include "settings.h"
++
++#define HD_MAX_SIDE 2048
++#define HD_MAX_BYTES (384ll << 20)  /* decoded pictures kept in memory */
++
++/* a picture file as straight-alpha RGBA, or NULL; free() it */
++static uint8_t* load_rgba(NSURL* url, uint32_t* w, uint32_t* h) {
++    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
++    if (!src) return NULL;
++    CGImageRef im = CGImageSourceCreateImageAtIndex(src, 0, NULL);
++    CFRelease(src);
++    if (!im) return NULL;
++    size_t iw = CGImageGetWidth(im), ih = CGImageGetHeight(im);
++    uint8_t* out = NULL;
++    if (iw && ih && iw <= 8192 && ih <= 8192 && (out = calloc(iw * ih, 4))) {
++        CGBitmapInfo bi = CGImageGetBitmapInfo(im);
++        CGImageAlphaInfo al = CGImageGetAlphaInfo(im);
++        CGBitmapInfo order = bi & kCGBitmapByteOrderMask;
++        CFDataRef raw = NULL;
++        size_t row = CGImageGetBytesPerRow(im);
++        /* the file's own bytes where they are already RGBA: a context would lose the colour under alpha 0 */
++        if (CGImageGetBitsPerComponent(im) == 8 && CGImageGetBitsPerPixel(im) == 32 && al == kCGImageAlphaLast &&
++            (order == kCGBitmapByteOrderDefault || order == kCGBitmapByteOrder32Big))
++            raw = CGDataProviderCopyData(CGImageGetDataProvider(im));
++        if (raw && (size_t)CFDataGetLength(raw) >= row * (ih - 1) + iw * 4) {
++            const uint8_t* p = CFDataGetBytePtr(raw);
++            for (size_t y = 0; y < ih; y++) memcpy(out + y * iw * 4, p + y * row, iw * 4);
++        } else {
++            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
++            CGContextRef c = CGBitmapContextCreate(out, iw, ih, 8, iw * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
++            CGColorSpaceRelease(cs);
++            if (c) {
++                CGContextDrawImage(c, CGRectMake(0, 0, iw, ih), im);
++                CGContextRelease(c);
++                for (size_t i = 0; i < iw * ih; i++) {
++                    uint8_t* q = out + i * 4;
++                    if (q[3] && q[3] != 255)
++                        for (int k = 0; k < 3; k++) q[k] = (uint8_t)MIN(255, (q[k] * 255 + q[3] / 2) / q[3]);
++                }
++            } else {
++                free(out);
++                out = NULL;
++            }
++        }
++        if (raw) CFRelease(raw);
++    }
++    CGImageRelease(im);
++    *w = (uint32_t)iw;
++    *h = (uint32_t)ih;
++    return out;
++}
++
++/* ---- side art ---- */
++static uint8_t* g_border;
++static uint32_t g_border_w, g_border_h;
++
++static void border_load(NSURL* url) {  /* cropped to the screen's shape, at the screen's size */
++    UIImage* im = [UIImage imageWithContentsOfFile:url.path];
++    if (!im || im.size.width < 1 || im.size.height < 1) return;
++    CGSize s = UIScreen.mainScreen.nativeBounds.size;
++    CGFloat W = MAX(s.width, s.height), H = MIN(s.width, s.height);
++    uint8_t* px = calloc((size_t)W * (size_t)H, 4);
++    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
++    CGContextRef c = px ? CGBitmapContextCreate(px, (size_t)W, (size_t)H, 8, (size_t)W * 4, cs,
++                                                (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : NULL;
++    CGColorSpaceRelease(cs);
++    if (!c) {
++        free(px);
++        return;
++    }
++    CGFloat k = MAX(W / im.size.width, H / im.size.height);
++    CGRect r = CGRectMake((W - im.size.width * k) / 2, (H - im.size.height * k) / 2, im.size.width * k, im.size.height * k);
++    CGContextTranslateCTM(c, 0, H);
++    CGContextScaleCTM(c, 1, -1);
++    UIGraphicsPushContext(c);
++    [im drawInRect:r];
++    UIGraphicsPopContext();
++    CGContextRelease(c);
++    g_border = px;
++    g_border_w = (uint32_t)W;
++    g_border_h = (uint32_t)H;
++    rt_log("[art] side picture %ux%u", g_border_w, g_border_h);
++}
++
++int ios_border_pixels(const uint8_t** px, uint32_t* w, uint32_t* h) {
++    *px = g_border;
++    *w = g_border_w;
++    *h = g_border_h;
++    return g_border != NULL;
++}
++
++/* ---- texture packs ---- */
++enum { HD_IDLE, HD_QUEUED, HD_READY, HD_BAD };
++@interface HDEntry : NSObject {
++@public
++    uint8_t* rgba;
++    uint32_t w, h;
++    _Atomic int state;
++}
++@property(nonatomic, strong) NSURL* url;
++@end
++@implementation HDEntry
++@end
++static NSDictionary<NSString*, HDEntry*>* g_hd;  /* never changed after ios_art_start */
++static dispatch_queue_t g_queue;
++static _Atomic long long g_hd_bytes;
++static NSString* g_export_dir;
++
++void ios_art_start(void) {
++    @autoreleasepool {
++        NSURL* docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
++        g_queue = dispatch_queue_create("sonicheroes.textures",
++                                        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
++        if (g_settings.borders == BORDERS_PICTURE) border_load([docs URLByAppendingPathComponent:@"borders.img"]);
++        if (g_settings.hd_tex) {
++            NSMutableDictionary* d = [NSMutableDictionary new];
++            NSDirectoryEnumerator* e = [NSFileManager.defaultManager enumeratorAtURL:[docs URLByAppendingPathComponent:@"textures"]
++                                                         includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles errorHandler:nil];
++            for (NSURL* u in e) {
++                if (![u.pathExtension.lowercaseString isEqualToString:@"png"]) continue;
++                HDEntry* h = [HDEntry new];
++                h.url = u;
++                d[u.lastPathComponent.stringByDeletingPathExtension.lowercaseString] = h;
++            }
++            if (d.count) g_hd = d;
++            rt_log("[art] texture pack: %lu pictures", (unsigned long)d.count);
++        }
++        if (g_settings.dump_tex) {
++            NSURL* x = [docs URLByAppendingPathComponent:@"textures_export"];
++            [NSFileManager.defaultManager createDirectoryAtURL:x withIntermediateDirectories:YES attributes:nil error:nil];
++            g_export_dir = x.path;
++        }
++    }
++}
++
++static uint64_t pixel_hash(const uint8_t* p, size_t n) {  /* do not change: the names of texture packs */
++    uint64_t h = 0x9E3779B97F4A7C15ull ^ n;
++    for (size_t i = 0; i + 4 <= n; i += 4) {
++        uint32_t v;
++        memcpy(&v, p + i, 4);
++        h = (h ^ v) * 0xFF51AFD7ED558CCDull;
++        h ^= h >> 29;
++    }
++    return h;
++}
++
++static void export_png(NSString* path, const uint8_t* rgba, uint32_t w, uint32_t h) {
++    if (access(path.UTF8String, F_OK) == 0) return;
++    NSData* px = [NSData dataWithBytes:rgba length:(size_t)w * h * 4];
++    dispatch_async(g_queue, ^{
++        @autoreleasepool {
++            CGDataProviderRef dp = CGDataProviderCreateWithCFData((__bridge CFDataRef)px);
++            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
++            CGImageRef im = CGImageCreate(w, h, 8, 32, (size_t)w * 4, cs, (CGBitmapInfo)kCGImageAlphaLast, dp, NULL, false, kCGRenderingIntentDefault);
++            CGImageDestinationRef out = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], CFSTR("public.png"), 1, NULL);
++            if (out && im) {
++                CGImageDestinationAddImage(out, im, NULL);
++                CGImageDestinationFinalize(out);
++            }
++            if (out) CFRelease(out);
++            if (im) CGImageRelease(im);
++            CGColorSpaceRelease(cs);
++            CGDataProviderRelease(dp);
++        }
++    });
++}
++
++void* hdtex_find(const uint8_t* rgba, uint32_t w, uint32_t h) {
++    if (!g_hd && !g_export_dir) return NULL;
++    @autoreleasepool {
++        NSString* name = [NSString stringWithFormat:@"%ux%u_%016llx", w, h, (unsigned long long)pixel_hash(rgba, (size_t)w * h * 4)];
++        if (g_export_dir) export_png([g_export_dir stringByAppendingFormat:@"/%@.png", name], rgba, w, h);
++        HDEntry* e = g_hd[name];
++        if (!e) return NULL;
++        int idle = HD_IDLE;
++        if (atomic_compare_exchange_strong(&e->state, &idle, HD_QUEUED)) {
++            dispatch_async(g_queue, ^{
++                @autoreleasepool {
++                    uint32_t iw = 0, ih = 0;
++                    uint8_t* px = atomic_load(&g_hd_bytes) < HD_MAX_BYTES ? load_rgba(e.url, &iw, &ih) : NULL;
++                    if (!px || iw > HD_MAX_SIDE || ih > HD_MAX_SIDE) {
++                        rt_log("[art] not used (unreadable, over %d pixels, or memory full): %s", HD_MAX_SIDE, e.url.lastPathComponent.UTF8String);
++                        free(px);
++                        atomic_store(&e->state, HD_BAD);
++                        return;
++                    }
++                    atomic_fetch_add(&g_hd_bytes, (long long)iw * ih * 4);
++                    e->rgba = px;
++                    e->w = iw;
++                    e->h = ih;
++                    atomic_store(&e->state, HD_READY);
++                }
++            });
++        }
++        return (__bridge void*)e;  /* g_hd keeps it for the whole run */
++    }
++}
++
++int hdtex_ready(void* entry, const uint8_t** px, uint32_t* w, uint32_t* h) {
++    __unsafe_unretained HDEntry* e = (__bridge HDEntry*)entry;
++    if (atomic_load(&e->state) != HD_READY) return 0;
++    *px = e->rgba;
++    *w = e->w;
++    *h = e->h;
++    return 1;
++}
+diff --git a/runtime/src/platform/ios/ios_launcher.m b/runtime/src/platform/ios/ios_launcher.m
+new file mode 100644
+index 0000000..4f03428
+--- /dev/null
++++ b/runtime/src/platform/ios/ios_launcher.m
+@@ -0,0 +1,812 @@
++/* iOS: the start screen shown before the game (our build): Play on the left, settings pages on the right.
++ * UIKit only; it edits g_settings (the same settings the in-game menu has) and returns when Play is pressed.
++ * main.c calls ios_launcher() on the main thread after settings_load(), before the disc image is opened. */
++#import <GameController/GameController.h>
++#import <UIKit/UIKit.h>
++#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
++#include <string.h>
++#include "runtime.h"
++#include "settings.h"
++
++extern const char g_build_version[];
++void mods_scan(void);  /* mods.c */
++int mods_count(void);
++const char* mods_title(int i);
++int mods_enabled(int i);
++void mods_set_enabled(int i, int on);
++int ios_hud_wanted(void);  /* ios_scene.m */
++void ios_hud_want(int on);
++
++#define DISC_SIZE 1459978240LL
++
++/* ---- the disc image ---- */
++static NSString* disc_problem(NSString* path) {  /* nil: a full Sonic Heroes (USA) image */
++    NSFileHandle* f = [NSFileHandle fileHandleForReadingAtPath:path];
++    if (!f) return @"No disc image yet";
++    NSData* id6 = [f readDataOfLength:6];
++    unsigned long long size = [f seekToEndOfFile];
++    [f closeFile];
++    if (id6.length < 6 || memcmp(id6.bytes, "G9SE8P", 6) != 0) return @"Not a Sonic Heroes (USA) .iso";
++    if ((long long)size < DISC_SIZE) return @"Incomplete, or still copying";
++    return nil;
++}
++static NSString* docs_dir(void) {
++    return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
++}
++static NSString* disc_file(void) {
++    return [docs_dir() stringByAppendingPathComponent:[NSString stringWithUTF8String:platform_disc_path()]];
++}
++
++/* ---- one line of a settings page ---- */
++typedef NS_ENUM(NSInteger, RowKind) { RowInfo, RowAction, RowSwitch, RowSlider, RowMenu };
++@interface SRRow : NSObject
++@property(nonatomic) RowKind kind;
++@property(nonatomic, copy) NSString* title;
++@property(nonatomic, copy) NSString* icon;
++@property(nonatomic, copy) NSString* format;
++@property(nonatomic, copy) NSArray<NSString*>* options;
++@property(nonatomic) int lo;
++@property(nonatomic) int hi;
++@property(nonatomic, copy) NSString* (^text)(void);
++@property(nonatomic, copy) int (^get)(void);
++@property(nonatomic, copy) void (^set)(int v);
++@property(nonatomic, copy) void (^run)(void);
++@end
++@implementation SRRow
++@end
++
++@interface SRSection : NSObject
++@property(nonatomic, copy) NSString* header;
++@property(nonatomic, copy) NSString* footer;
++@property(nonatomic, copy) NSArray<SRRow*>* rows;
++@end
++@implementation SRSection
++@end
++
++static SRSection* section(NSString* header, NSString* footer, NSArray<SRRow*>* rows) {
++    SRSection* s = [SRSection new];
++    s.header = header;
++    s.footer = footer;
++    s.rows = rows;
++    return s;
++}
++static SRRow* info(NSString* title, NSString* icon, NSString* (^text)(void)) {
++    SRRow* r = [SRRow new];
++    r.kind = RowInfo;
++    r.title = title;
++    r.icon = icon;
++    r.text = text;
++    return r;
++}
++static SRRow* action(NSString* title, NSString* icon, void (^run)(void)) {
++    SRRow* r = [SRRow new];
++    r.kind = RowAction;
++    r.title = title;
++    r.icon = icon;
++    r.run = run;
++    return r;
++}
++static SRRow* toggle(NSString* title, int (^get)(void), void (^set)(int)) {
++    SRRow* r = [SRRow new];
++    r.kind = RowSwitch;
++    r.title = title;
++    r.get = get;
++    r.set = set;
++    return r;
++}
++static SRRow* slider(NSString* title, NSString* format, int lo, int hi, int (^get)(void), void (^set)(int)) {
++    SRRow* r = [SRRow new];
++    r.kind = RowSlider;
++    r.title = title;
++    r.format = format;
++    r.lo = lo;
++    r.hi = hi;
++    r.get = get;
++    r.set = set;
++    return r;
++}
++static SRRow* choice(NSString* title, NSArray<NSString*>* options, int (^get)(void), void (^set)(int)) {
++    SRRow* r = [SRRow new];
++    r.kind = RowMenu;
++    r.title = title;
++    r.options = options;
++    r.get = get;
++    r.set = set;
++    return r;
++}
++
++/* ---- the button map: saves/controls.ini, read by input_sdl.c when the game starts ---- */
++#define NBTN 8
++static const char* const k_gc[NBTN] = {"A", "B", "X", "Y", "Z", "L", "R", "START"};
++static NSString* const k_gc_label[NBTN] = {@"Jump (A)", @"Action (B)", @"Next leader (X)", @"Previous leader (Y)",
++                                           @"Team Blast (Z)", @"GameCube L", @"GameCube R", @"Pause (Start)"};
++static const char* const k_src[] = {"a", "b", "x", "y", "leftshoulder", "rightshoulder", "lefttrigger", "righttrigger",
++                                    "leftstick", "rightstick", "start", "none"};
++#define NSRC ((int)(sizeof k_src / sizeof k_src[0]))
++static const int k_map0[NBTN] = {0, 1, 2, 3, 5, 6, 7, 10};
++static int g_map[NBTN];
++static NSString* map_path(void) {
++    return [docs_dir() stringByAppendingPathComponent:@"saves/controls.ini"];
++}
++static void map_load(void) {
++    memcpy(g_map, k_map0, sizeof g_map);
++    NSString* t = [NSString stringWithContentsOfFile:map_path() encoding:NSUTF8StringEncoding error:nil];
++    for (NSString* line in [t componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet])
++        for (int i = 0; i < NBTN; i++)
++            for (int k = 0; k < NSRC; k++)
++                if ([line isEqualToString:[NSString stringWithFormat:@"pad.%s=%s", k_gc[i], k_src[k]]]) g_map[i] = k;
++}
++static void map_save(void) {
++    NSMutableString* t = [NSMutableString new];
++    for (int i = 0; i < NBTN; i++) [t appendFormat:@"pad.%s=%s\n", k_gc[i], k_src[g_map[i]]];
++    [NSFileManager.defaultManager createDirectoryAtPath:map_path().stringByDeletingLastPathComponent withIntermediateDirectories:YES
++                                             attributes:nil error:nil];
++    [t writeToFile:map_path() atomically:YES encoding:NSUTF8StringEncoding error:nil];
++}
++
++/* the colour choices of the in-game menu (menu.cpp): brightness, contrast, saturation, warmth */
++static const int k_grade[4][4] = {{0, 100, 100, 0}, {0, 118, 160, 0}, {8, 110, 120, 45}, {0, 112, 110, -45}};
++
++enum { PICK_DISC, PICK_MOD, PICK_ART, PICK_TEXTURES };
++
++@interface SRLauncher : UIViewController <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
++@property(nonatomic) BOOL done;
++@property(nonatomic) int page;
++@property(nonatomic) int picking;  /* PICK_* */
++@property(nonatomic, strong) NSArray<NSString*>* names;
++@property(nonatomic, strong) NSArray<NSString*>* icons;
++@property(nonatomic, strong) NSMutableArray<UIButton*>* tabs;
++@property(nonatomic, copy) NSArray<SRSection*>* sections;
++@property(nonatomic, strong) UITableView* table;
++@property(nonatomic, strong) UILabel* heading;
++@property(nonatomic, strong) UILabel* status;
++@property(nonatomic, strong) UILabel* summary;
++@property(nonatomic, strong) UILabel* padHint;
++@property(nonatomic, strong) UIButton* playButton;
++- (void)choosePage:(int)page;
++- (void)play;
++- (void)refresh;
++- (void)pick:(UTType*)type copy:(BOOL)copy;
++- (void)artFromScreenshot;
++- (int)packCount;
++- (void)importDisc;
++- (void)installMod;
++- (void)openFolder:(NSString*)path;
++- (void)openFiles;
++@end
++
++@implementation SRLauncher
++
++- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
++    return UIInterfaceOrientationMaskLandscape;
++}
++- (BOOL)prefersStatusBarHidden {
++    return YES;
++}
++- (BOOL)prefersHomeIndicatorAutoHidden {
++    return YES;
++}
++
++static UILabel* label(NSString* text, UIFont* font, UIColor* color) {
++    UILabel* l = [UILabel new];
++    l.text = text;
++    l.font = font;
++    l.textColor = color;
++    l.adjustsFontSizeToFitWidth = YES;
++    l.minimumScaleFactor = 0.7;
++    return l;
++}
++
++- (UIButton*)smallButton:(NSString*)title icon:(NSString*)icon action:(SEL)sel {
++    UIButtonConfiguration* c = [UIButtonConfiguration filledButtonConfiguration];
++    c.title = title;
++    c.image = [UIImage systemImageNamed:icon];
++    c.imagePlacement = NSDirectionalRectEdgeTop;
++    c.imagePadding = 5;
++    c.baseBackgroundColor = UIColor.tertiarySystemFillColor;
++    c.baseForegroundColor = UIColor.labelColor;
++    c.background.cornerRadius = 12;
++    c.contentInsets = NSDirectionalEdgeInsetsMake(8, 2, 8, 2);
++    c.titleTextAttributesTransformer = ^NSDictionary*(NSDictionary* a) {
++        NSMutableDictionary* m = [a mutableCopy];
++        m[NSFontAttributeName] = [UIFont systemFontOfSize:12];
++        return m;
++    };
++    UIButton* b = [UIButton buttonWithConfiguration:c primaryAction:nil];
++    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
++    return b;
++}
++
++- (void)viewDidLoad {
++    [super viewDidLoad];
++    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
++    self.view.backgroundColor = UIColor.blackColor;
++    self.names = @[ @"Game", @"Graphics", @"Controls", @"Mods", @"Advanced", @"About" ];
++    self.icons = @[ @"gamecontroller", @"display", @"hand.tap", @"puzzlepiece.extension", @"wrench.and.screwdriver", @"info.circle" ];
++
++    /* left: title, state, Play */
++    UIView* left = [UIView new];
++    left.backgroundColor = UIColor.secondarySystemBackgroundColor;
++    UILabel* title = label(@"Sonic Heroes", [UIFont systemFontOfSize:26 weight:UIFontWeightBold], UIColor.labelColor);
++    UILabel* version = label([NSString stringWithFormat:@"Version %s", g_build_version], [UIFont systemFontOfSize:13],
++                             UIColor.secondaryLabelColor);
++    self.status = label(@"", [UIFont systemFontOfSize:14], UIColor.systemGreenColor);
++    self.status.textAlignment = NSTextAlignmentCenter;
++    self.status.layer.cornerRadius = 14;
++    self.status.layer.masksToBounds = YES;
++    [self.status.heightAnchor constraintEqualToConstant:28].active = YES;
++    self.summary = label(@"", [UIFont systemFontOfSize:13], UIColor.secondaryLabelColor);
++    self.padHint = label(@"", [UIFont systemFontOfSize:13], UIColor.secondaryLabelColor);
++
++    UIButtonConfiguration* pc = [UIButtonConfiguration filledButtonConfiguration];
++    pc.title = @"Play";
++    pc.image = [UIImage systemImageNamed:@"play.fill"];
++    pc.imagePadding = 8;
++    pc.background.cornerRadius = 14;
++    pc.titleTextAttributesTransformer = ^NSDictionary*(NSDictionary* a) {
++        NSMutableDictionary* m = [a mutableCopy];
++        m[NSFontAttributeName] = [UIFont systemFontOfSize:19 weight:UIFontWeightSemibold];
++        return m;
++    };
++    self.playButton = [UIButton buttonWithConfiguration:pc primaryAction:nil];
++    [self.playButton addTarget:self action:@selector(play) forControlEvents:UIControlEventTouchUpInside];
++    [self.playButton.heightAnchor constraintEqualToConstant:52].active = YES;
++
++    UIStackView* small = [[UIStackView alloc] initWithArrangedSubviews:@[
++        [self smallButton:@"Controls" icon:@"hand.tap" action:@selector(openControls)],
++        [self smallButton:@"Mods" icon:@"puzzlepiece.extension" action:@selector(openMods)],
++        [self smallButton:@"Files" icon:@"folder" action:@selector(openFiles)]
++    ]];
++    small.distribution = UIStackViewDistributionFillEqually;
++    small.spacing = 8;
++
++    UIStackView* top = [[UIStackView alloc] initWithArrangedSubviews:@[ title, version, self.status, self.summary, self.padHint ]];
++    top.axis = UILayoutConstraintAxisVertical;
++    top.spacing = 8;
++    UIStackView* bottom = [[UIStackView alloc] initWithArrangedSubviews:@[ self.playButton, small ]];
++    bottom.axis = UILayoutConstraintAxisVertical;
++    bottom.spacing = 10;
++
++    /* middle: the pages */
++    UIStackView* side = [UIStackView new];
++    side.axis = UILayoutConstraintAxisVertical;
++    side.spacing = 2;
++    self.tabs = [NSMutableArray new];
++    for (NSUInteger i = 0; i < self.names.count; i++) {
++        UIButton* b = [UIButton buttonWithType:UIButtonTypeSystem];
++        b.tag = (NSInteger)i;
++        b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
++        [b.heightAnchor constraintEqualToConstant:42].active = YES;
++        [b addTarget:self action:@selector(tabPressed:) forControlEvents:UIControlEventTouchUpInside];
++        [self.tabs addObject:b];
++        [side addArrangedSubview:b];
++    }
++    UIView* line = [UIView new];
++    line.backgroundColor = UIColor.separatorColor;
++
++    /* right: the chosen page */
++    self.heading = label(@"", [UIFont systemFontOfSize:24 weight:UIFontWeightBold], UIColor.labelColor);
++    self.table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
++    self.table.backgroundColor = UIColor.clearColor;
++    self.table.dataSource = self;
++    self.table.delegate = self;
++
++    for (UIView* v in @[ left, side, line, self.heading, self.table ]) {
++        v.translatesAutoresizingMaskIntoConstraints = NO;
++        [self.view addSubview:v];
++    }
++    for (UIView* v in @[ top, bottom ]) {
++        v.translatesAutoresizingMaskIntoConstraints = NO;
++        [left addSubview:v];
++    }
++    UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
++    [NSLayoutConstraint activateConstraints:@[
++        [left.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
++        [left.topAnchor constraintEqualToAnchor:self.view.topAnchor],
++        [left.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
++        [left.trailingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:272],
++        [top.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16],
++        [top.trailingAnchor constraintEqualToAnchor:left.trailingAnchor constant:-16],
++        [top.topAnchor constraintEqualToAnchor:left.topAnchor constant:26],
++        [bottom.leadingAnchor constraintEqualToAnchor:top.leadingAnchor],
++        [bottom.trailingAnchor constraintEqualToAnchor:top.trailingAnchor],
++        [bottom.bottomAnchor constraintEqualToAnchor:left.bottomAnchor constant:-30],
++        [side.leadingAnchor constraintEqualToAnchor:left.trailingAnchor constant:8],
++        [side.widthAnchor constraintEqualToConstant:148],
++        [side.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:20],
++        [line.leadingAnchor constraintEqualToAnchor:side.trailingAnchor constant:8],
++        [line.widthAnchor constraintEqualToConstant:0.5],
++        [line.topAnchor constraintEqualToAnchor:self.view.topAnchor],
++        [line.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
++        [self.heading.leadingAnchor constraintEqualToAnchor:line.trailingAnchor constant:20],
++        [self.heading.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:24],
++        [self.table.leadingAnchor constraintEqualToAnchor:line.trailingAnchor],
++        [self.table.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
++        [self.table.topAnchor constraintEqualToAnchor:self.heading.bottomAnchor constant:4],
++        [self.table.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
++    ]];
++    map_load();
++    [self choosePage:1];
++}
++
++/* ---- buttons ---- */
++- (void)tabPressed:(UIButton*)b {
++    [self choosePage:(int)b.tag];
++}
++- (void)openControls {
++    [self choosePage:2];
++}
++- (void)openMods {
++    [self choosePage:3];
++}
++- (void)openFiles {
++    [self openFolder:docs_dir()];
++}
++- (void)openFolder:(NSString*)path {  /* the Files app, at this folder */
++    NSURLComponents* c = [NSURLComponents new];
++    c.scheme = @"shareddocuments";
++    c.host = @"";
++    c.path = path;
++    if (c.URL) [UIApplication.sharedApplication openURL:c.URL options:@{} completionHandler:nil];
++}
++- (void)play {
++    if (disc_problem(disc_file())) {
++        [self choosePage:0];
++        return;
++    }
++    self.done = YES;
++}
++- (void)say:(NSString*)title text:(NSString*)text {
++    UIAlertController* a = [UIAlertController alertControllerWithTitle:title message:text preferredStyle:UIAlertControllerStyleAlert];
++    [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
++    [self presentViewController:a animated:YES completion:nil];
++}
++
++- (void)choosePage:(int)page {
++    self.page = page;
++    self.heading.text = self.names[(NSUInteger)page];
++    for (UIButton* b in self.tabs) {
++        BOOL on = b.tag == page;
++        UIButtonConfiguration* c = on ? [UIButtonConfiguration tintedButtonConfiguration] : [UIButtonConfiguration plainButtonConfiguration];
++        c.title = self.names[(NSUInteger)b.tag];
++        c.image = [UIImage systemImageNamed:self.icons[(NSUInteger)b.tag]];
++        c.imagePadding = 10;
++        c.background.cornerRadius = 9;
++        c.contentInsets = NSDirectionalEdgeInsetsMake(4, 10, 4, 4);
++        if (!on) c.baseForegroundColor = UIColor.labelColor;
++        b.configuration = c;
++    }
++    if (page == 3) mods_scan();
++    [self refresh];
++    [self.table setContentOffset:CGPointZero animated:NO];
++}
++
++/* everything on screen again from g_settings */
++- (void)refresh {
++    NSString* problem = disc_problem(disc_file());
++    self.status.text = problem ? @"Disc image needed" : @"Game ready";
++    self.status.textColor = problem ? UIColor.systemOrangeColor : UIColor.systemGreenColor;
++    self.status.backgroundColor = [(problem ? UIColor.systemOrangeColor : UIColor.systemGreenColor) colorWithAlphaComponent:0.22];
++    self.playButton.enabled = problem == nil;
++    self.summary.text = [NSString stringWithFormat:@"%d%% · %s", g_settings.res_pct, settings_framerate_name(g_settings.framerate)];
++    self.sections = [self buildPage];
++    [self.table reloadData];
++}
++
++/* ---- the pages ---- */
++- (NSArray<SRSection*>*)buildPage {
++    __weak SRLauncher* me = self;
++    switch (self.page) {
++    case 0: {
++        NSString* problem = disc_problem(disc_file());
++        NSMutableArray* rows = [NSMutableArray new];
++        [rows addObject:info(@"Disc image", @"opticaldisc", ^{ return problem ?: @"Ready"; })];
++        if (problem) [rows addObject:action(@"Import disc image", @"square.and.arrow.down", ^{ [me importDisc]; })];
++        [rows addObject:action(@"Check again", @"arrow.clockwise", ^{ [me refresh]; })];
++        return @[
++            section(@"Your disc", @"Your own Sonic Heroes (USA) .iso. Importing makes a copy inside this app, so it needs about 1.5 GB free.", rows),
++            section(@"Gameplay", nil, @[
++                slider(@"Field of view", @"%d%%", FOV_MIN, FOV_MAX, ^{ return g_settings.fov; }, ^(int v) { g_settings.fov = v; }),
++                slider(@"Special stage steering", @"%d%%", SPECIAL_STEER_MIN, 100, ^{ return g_settings.special_steer; },
++                       ^(int v) { g_settings.special_steer = v; }),
++            ]),
++        ];
++    }
++    case 1: {
++        NSMutableArray* q = [NSMutableArray new];
++        for (int i = 0; i < QUALITY_PRESETS; i++) [q addObject:[NSString stringWithUTF8String:k_quality[i].name]];
++        [q addObject:@"Custom"];
++        return @[
++            section(@"Resolution",
++                @"100% is this iPhone's own resolution with no upscaling. Lower presets draw fewer pixels, then FSR upscales "
++                @"and sharpens the picture: Quality 67%, Balanced 58%, Performance 50%. Moving a slider switches to Custom.", @[
++                choice(@"Picture quality", q, ^{ int p = settings_quality(); return p < 0 ? QUALITY_PRESETS : p; }, ^(int v) {
++                    if (v >= QUALITY_PRESETS) return;
++                    g_settings.res_pct = k_quality[v].pct;
++                    g_settings.sharpness = k_quality[v].sharp;
++                }),
++                slider(@"Resolution scale", @"%d%%", RES_PCT_MIN, RES_PCT_MAX, ^{ return g_settings.res_pct; }, ^(int v) { g_settings.res_pct = v; }),
++                slider(@"FSR sharpness", @"%d%%", 0, 100, ^{ return g_settings.sharpness; }, ^(int v) { g_settings.sharpness = v; }),
++            ]),
++            section(@"Frame rate", @"If a scene is too busy, 60 FPS switches to a steady 30 for a while and Auto leaves out single frames. The game always runs at its real speed.", @[
++                choice(@"FPS", @[ @"60 FPS", @"Auto", @"30 FPS" ], ^{ return g_settings.framerate; }, ^(int v) { g_settings.framerate = v; }),
++                toggle(@"Show FPS counter", ^{ return g_settings.show_fps; }, ^(int v) { g_settings.show_fps = v; }),
++            ]),
++            section(@"Picture", nil, @[
++                choice(@"Screen shape", @[ @"Full screen", @"16:9", @"4:3 (original)" ],
++                       ^{ return g_settings.screen == SCREEN_FIT ? 0 : g_settings.screen == SCREEN_WIDE ? 1 : 2; },
++                       ^(int v) { g_settings.screen = v == 0 ? SCREEN_FIT : v == 1 ? SCREEN_WIDE : SCREEN_4_3; }),
++                choice(@"Colour", @[ @"Original", @"Vivid", @"Warm", @"Cool", @"Custom" ], ^{
++                    for (int i = 0; i < 4; i++)
++                        if (g_settings.grade_bright == k_grade[i][0] && g_settings.grade_contrast == k_grade[i][1] &&
++                            g_settings.grade_sat == k_grade[i][2] && g_settings.grade_warm == k_grade[i][3])
++                            return i;
++                    return 4;
++                }, ^(int v) {
++                    if (v > 3) return;
++                    g_settings.grade_bright = k_grade[v][0];
++                    g_settings.grade_contrast = k_grade[v][1];
++                    g_settings.grade_sat = k_grade[v][2];
++                    g_settings.grade_warm = k_grade[v][3];
++                }),
++                choice(@"Side art (16:9 and 4:3)", @[ @"Off", @"Glow from the game", @"My picture" ], ^{ return g_settings.borders; },
++                       ^(int v) { g_settings.borders = v; }),
++                slider(@"Bloom", @"%d%%", 0, 100, ^{ return g_settings.bloom; }, ^(int v) { g_settings.bloom = v; }),
++            ]),
++            section(@"Side art picture", @"To use art from your own disc: at the title screen, open the in-game menu > About > Save screenshot, "
++                                         @"then come back here and tap Use my last screenshot.", @[
++                action(@"Use my last screenshot", @"camera", ^{ [me artFromScreenshot]; }),
++                action(@"Choose a picture", @"photo", ^{ me.picking = PICK_ART; [me pick:UTTypeImage copy:YES]; }),
++            ]),
++        ];
++    }
++    case 2: {
++        NSArray* sources = @[ @"A", @"B", @"X", @"Y", @"LB", @"RB", @"LT", @"RT", @"Left stick click", @"Right stick click", @"Start", @"None" ];
++        NSMutableArray* map = [NSMutableArray new];
++        for (int i = 0; i < NBTN; i++) {
++            int n = i;
++            [map addObject:choice(k_gc_label[n], sources, ^{ return g_map[n]; }, ^(int v) { g_map[n] = v; map_save(); })];
++        }
++        [map addObject:action(@"Reset buttons", @"arrow.counterclockwise", ^{ memcpy(g_map, k_map0, sizeof g_map); map_save(); [me refresh]; })];
++        return @[
++            section(@"Controller", @"In the game, hold Back / Select for half a second to open the settings menu.", @[
++                info(@"Connected", @"gamecontroller", ^{ return GCController.controllers.firstObject.vendorName ?: @"None"; }),
++                toggle(@"Modern controls", ^{ return g_settings.modern_controls; }, ^(int v) { g_settings.modern_controls = v; }),
++                slider(@"Camera speed", @"%d%%", CAM_SPEED_MIN, CAM_SPEED_MAX, ^{ return g_settings.cam_speed; },
++                       ^(int v) { g_settings.cam_speed = v; }),
++            ]),
++            section(@"Buttons", @"Modern controls: GameCube L and R switch the leader, and the right stick turns the camera. "
++                                @"LB presses L and R together unless you give it another job.", map),
++            section(@"Touch controls", @"Shown when no controller is in use. Touch the screen to bring them back.", @[
++                info(@"Left side", @"circle.circle", ^{ return @"Control stick"; }),
++                info(@"Right side", @"hand.tap", ^{ return @"Game buttons"; }),
++            ]),
++        ];
++    }
++    case 3: {
++        NSMutableArray* rows = [NSMutableArray new];
++        for (int i = 0; i < mods_count(); i++) {
++            int n = i;
++            [rows addObject:toggle([NSString stringWithUTF8String:mods_title(n)] ?: @"Mod", ^{ return mods_enabled(n); },
++                                   ^(int v) { mods_set_enabled(n, v); })];
++        }
++        if (!rows.count) [rows addObject:info(@"No mods installed", @"puzzlepiece.extension", ^{ return @""; })];
++        return @[
++            section(@"Installed mods", @"When two mods replace the same file, the lower one in the list wins.", rows),
++            section(@"HD textures", @"To make a pack: turn on Save game textures, play for a while, then enlarge the pictures from textures_export and "
++                                    @"put them in the textures folder under the same names. Saving uses more battery, so turn it off afterwards.", @[
++                info(@"Pictures in your pack", @"photo.stack", ^{ return [NSString stringWithFormat:@"%d", [me packCount]]; }),
++                toggle(@"Use HD textures", ^{ return g_settings.hd_tex; }, ^(int v) { g_settings.hd_tex = v; }),
++                toggle(@"Save game textures", ^{ return g_settings.dump_tex; }, ^(int v) { g_settings.dump_tex = v; }),
++                action(@"Install texture pack", @"square.and.arrow.down", ^{ me.picking = PICK_TEXTURES; [me pick:UTTypeFolder copy:NO]; }),
++            ]),
++            section(nil, @"A mod is a folder with a files folder or a mod.ini inside.", @[
++                action(@"Install mod folder", @"square.and.arrow.down", ^{ [me installMod]; }),
++                action(@"Open mods folder", @"folder", ^{ [me openFolder:[docs_dir() stringByAppendingPathComponent:@"mods"]]; }),
++                action(@"Check again", @"arrow.clockwise", ^{ [me choosePage:3]; }),
++            ]),
++        ];
++    }
++    case 4:
++        return @[
++            section(@"Startup", @"Presses Start for you until the opening movie is over.", @[
++                toggle(@"Skip intro", ^{ return g_settings.skip_intro; }, ^(int v) { g_settings.skip_intro = v; }),
++            ]),
++            section(@"Diagnostics", @"Apple's overlay with frame rate, resolution and GPU time. If it does not appear, also turn on Settings > "
++                                    @"Developer > Show Graphics HUD, then reopen the game. Turn it off for normal play: it uses a little power.", @[
++                toggle(@"Metal performance HUD", ^{ return ios_hud_wanted(); }, ^(int v) { ios_hud_want(v); }),
++                action(@"Open the log folder", @"doc.text", ^{ [me openFiles]; }),
++            ]),
++            section(@"Reset", @"Full screen, native resolution, Auto frame rate, and nothing on that costs extra battery.", @[ action(@"Recommended settings for this iPhone", @"iphone", ^{
++                g_settings.screen = SCREEN_FIT;
++                g_settings.res_pct = 100;
++                g_settings.sharpness = 0;
++                g_settings.bloom = 0;
++                g_settings.dump_tex = 0;
++                g_settings.framerate = FR_AUTO;
++                g_settings.fov = 100;
++                settings_apply();
++                [me refresh];
++            }) ]),
++        ];
++    default:
++        return @[ section(@"Sonic Heroes native port", @"A fan-made native port built from your own disc. Not affiliated with SEGA or Nintendo.", @[
++            info(@"Version", @"iphone", ^{ return [NSString stringWithUTF8String:g_build_version] ?: @""; }),
++            info(@"Graphics", @"cpu", ^{ return @"Metal (MoltenVK)"; }),
++            action(@"Project page", @"safari", ^{
++                [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/teclilla18/sonic-heroes-recomp"]
++                                                 options:@{} completionHandler:nil];
++            }),
++        ]) ];
++    }
++}
++
++/* ---- the table ---- */
++- (NSInteger)numberOfSectionsInTableView:(UITableView*)t {
++    return (NSInteger)self.sections.count;
++}
++- (NSInteger)tableView:(UITableView*)t numberOfRowsInSection:(NSInteger)s {
++    return (NSInteger)self.sections[(NSUInteger)s].rows.count;
++}
++- (NSString*)tableView:(UITableView*)t titleForHeaderInSection:(NSInteger)s {
++    return self.sections[(NSUInteger)s].header;
++}
++- (NSString*)tableView:(UITableView*)t titleForFooterInSection:(NSInteger)s {
++    return self.sections[(NSUInteger)s].footer;
++}
++- (void)tableView:(UITableView*)t willDisplayHeaderView:(UIView*)v forSection:(NSInteger)s {
++    if ([v isKindOfClass:[UITableViewHeaderFooterView class]])  /* as written, not in capitals */
++        ((UITableViewHeaderFooterView*)v).textLabel.text = self.sections[(NSUInteger)s].header;
++}
++- (CGFloat)tableView:(UITableView*)t heightForRowAtIndexPath:(NSIndexPath*)p {
++    RowKind k = self.sections[(NSUInteger)p.section].rows[(NSUInteger)p.row].kind;
++    return k == RowSlider ? 78 : k == RowMenu ? 60 : 48;
++}
++
++- (UITableViewCell*)tableView:(UITableView*)t cellForRowAtIndexPath:(NSIndexPath*)p {
++    SRRow* r = self.sections[(NSUInteger)p.section].rows[(NSUInteger)p.row];
++    UITableViewCell* cell = [[UITableViewCell alloc] initWithStyle:r.kind == RowMenu ? UITableViewCellStyleSubtitle : UITableViewCellStyleValue1
++                                                   reuseIdentifier:nil];
++    cell.selectionStyle = r.kind == RowAction ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
++    __weak SRLauncher* me = self;
++    UIView* box = cell.contentView;
++    if (r.kind == RowSlider) {
++        UILabel* name = label(r.title, [UIFont systemFontOfSize:17], UIColor.labelColor);
++        UILabel* value = label([NSString stringWithFormat:@"%d%%", r.get()], [UIFont monospacedDigitSystemFontOfSize:17 weight:UIFontWeightRegular],
++                               UIColor.secondaryLabelColor);
++        value.textAlignment = NSTextAlignmentRight;
++        UISlider* s = [UISlider new];
++        s.minimumValue = r.lo;
++        s.maximumValue = r.hi;
++        s.value = r.get();
++        s.accessibilityLabel = r.title;
++        __weak UISlider* ws = s;
++        [s addAction:[UIAction actionWithHandler:^(UIAction* a) {
++            int v = (int)(ws.value + 0.5f);
++            r.set(v);
++            value.text = [NSString stringWithFormat:@"%d%%", v];
++        }] forControlEvents:UIControlEventValueChanged];
++        [s addAction:[UIAction actionWithHandler:^(UIAction* a) {  /* finger lifted: save, and show Custom where it applies */
++            settings_apply();
++            [me refresh];
++        }] forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
++        for (UIView* v in @[ name, value, s ]) {
++            v.translatesAutoresizingMaskIntoConstraints = NO;
++            [box addSubview:v];
++        }
++        [NSLayoutConstraint activateConstraints:@[
++            [name.leadingAnchor constraintEqualToAnchor:box.leadingAnchor constant:18],
++            [name.topAnchor constraintEqualToAnchor:box.topAnchor constant:11],
++            [value.trailingAnchor constraintEqualToAnchor:box.trailingAnchor constant:-18],
++            [value.centerYAnchor constraintEqualToAnchor:name.centerYAnchor],
++            [s.leadingAnchor constraintEqualToAnchor:name.leadingAnchor],
++            [s.trailingAnchor constraintEqualToAnchor:value.trailingAnchor],
++            [s.bottomAnchor constraintEqualToAnchor:box.bottomAnchor constant:-7],
++        ]];
++        return cell;
++    }
++    cell.textLabel.text = r.title;
++    if (r.icon) cell.imageView.image = [UIImage systemImageNamed:r.icon];
++    if (r.kind == RowInfo) {
++        cell.detailTextLabel.text = r.text ? r.text() : @"";
++    } else if (r.kind == RowAction) {
++        cell.textLabel.textColor = UIColor.systemBlueColor;
++    } else if (r.kind == RowSwitch) {
++        UISwitch* s = [UISwitch new];
++        s.on = r.get() != 0;
++        s.accessibilityLabel = r.title;
++        __weak UISwitch* ws = s;
++        [s addAction:[UIAction actionWithHandler:^(UIAction* a) {
++            r.set(ws.isOn ? 1 : 0);
++            settings_apply();
++        }] forControlEvents:UIControlEventValueChanged];
++        cell.accessoryView = s;
++    } else {  /* RowMenu: the whole line opens the choices */
++        int now = r.get();
++        cell.detailTextLabel.text = now >= 0 && now < (int)r.options.count ? r.options[(NSUInteger)now] : @"";
++        cell.detailTextLabel.textColor = UIColor.systemBlueColor;
++        UIImageView* arrows = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.up.chevron.down"]];
++        arrows.tintColor = UIColor.tertiaryLabelColor;
++        cell.accessoryView = arrows;
++        NSMutableArray* items = [NSMutableArray new];
++        for (int i = 0; i < (int)r.options.count; i++) {
++            if ([r.options[(NSUInteger)i] isEqualToString:@"Custom"] && i != now) continue;  /* a state, not a choice */
++            UIAction* a = [UIAction actionWithTitle:r.options[(NSUInteger)i] image:nil identifier:nil handler:^(UIAction* x) {
++                r.set(i);
++                settings_apply();
++                [me refresh];
++            }];
++            a.state = i == now ? UIMenuElementStateOn : UIMenuElementStateOff;
++            [items addObject:a];
++        }
++        UIButton* b = [UIButton buttonWithType:UIButtonTypeCustom];
++        b.menu = [UIMenu menuWithTitle:@"" children:items];
++        b.showsMenuAsPrimaryAction = YES;
++        b.accessibilityLabel = r.title;
++        b.frame = cell.bounds;
++        b.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
++        [cell addSubview:b];
++    }
++    return cell;
++}
++- (void)tableView:(UITableView*)t didSelectRowAtIndexPath:(NSIndexPath*)p {
++    [t deselectRowAtIndexPath:p animated:YES];
++    SRRow* r = self.sections[(NSUInteger)p.section].rows[(NSUInteger)p.row];
++    if (r.kind == RowAction && r.run) r.run();
++}
++
++/* ---- Files: the disc image, and mod folders ---- */
++- (void)pick:(UTType*)type copy:(BOOL)copy {
++    UIDocumentPickerViewController* d = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ type ] asCopy:copy];
++    d.delegate = self;
++    [self presentViewController:d animated:YES completion:nil];
++}
++- (int)packCount {
++    int n = 0;
++    for (NSString* f in [NSFileManager.defaultManager enumeratorAtPath:[docs_dir() stringByAppendingPathComponent:@"textures"]])
++        n += [f.pathExtension.lowercaseString isEqualToString:@"png"];
++    return n;
++}
++- (void)useArt:(NSString*)path {
++    NSFileManager* fm = NSFileManager.defaultManager;
++    NSString* to = [docs_dir() stringByAppendingPathComponent:@"borders.img"];
++    NSError* e = nil;
++    if (![UIImage imageWithContentsOfFile:path]) {
++        [self say:@"That picture could not be read" text:@"Try a PNG or JPEG."];
++        return;
++    }
++    [fm removeItemAtPath:to error:nil];
++    if (![fm copyItemAtPath:path toPath:to error:&e]) {
++        [self say:@"The picture could not be saved" text:e.localizedDescription];
++        return;
++    }
++    g_settings.borders = BORDERS_PICTURE;
++    settings_apply();
++    [self refresh];
++}
++- (void)artFromScreenshot {
++    NSFileManager* fm = NSFileManager.defaultManager;
++    NSString* best = nil;
++    NSDate* when = NSDate.distantPast;
++    for (NSString* f in [fm contentsOfDirectoryAtPath:docs_dir() error:nil]) {
++        if (![f hasPrefix:@"shot_"] || ![f hasSuffix:@".bmp"]) continue;
++        NSString* p = [docs_dir() stringByAppendingPathComponent:f];
++        NSDate* d = [fm attributesOfItemAtPath:p error:nil].fileModificationDate;
++        if (d && [d compare:when] == NSOrderedDescending) {
++            when = d;
++            best = p;
++        }
++    }
++    if (best) [self useArt:best];
++    else [self say:@"No screenshot yet" text:@"In the game, open the menu > About > Save screenshot, then try again."];
++}
++- (void)importDisc {
++    self.picking = PICK_DISC;
++    [self pick:UTTypeItem copy:YES];
++}
++- (void)installMod {
++    self.picking = PICK_MOD;
++    [self pick:UTTypeFolder copy:NO];
++}
++- (void)documentPicker:(UIDocumentPickerViewController*)c didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
++    NSURL* u = urls.firstObject;
++    if (!u) return;
++    NSFileManager* fm = NSFileManager.defaultManager;
++    NSError* e = nil;
++    if (self.picking == PICK_ART) {
++        [self useArt:u.path];
++        return;
++    }
++    if (self.picking == PICK_DISC) {
++        NSString* problem = disc_problem(u.path);
++        if (problem) {
++            [fm removeItemAtURL:u error:nil];  /* the picker's own temporary copy */
++            [self say:problem text:@"Choose your own full Sonic Heroes (USA) .iso (1.4 GB, not RVZ or CISO)."];
++            return;
++        }
++        NSString* to = [docs_dir() stringByAppendingPathComponent:@"baserom/game.iso"];
++        NSString* bad = disc_file();
++        if ([fm fileExistsAtPath:bad] && disc_problem(bad)) [fm removeItemAtPath:bad error:nil];  /* the unusable one it replaces */
++        if (![fm moveItemAtPath:u.path toPath:to error:&e]) [self say:@"The disc image could not be imported" text:e.localizedDescription];
++        [self refresh];
++        return;
++    }
++    BOOL scoped = [u startAccessingSecurityScopedResource];
++    if (self.picking == PICK_TEXTURES) {
++        NSString* to = [docs_dir() stringByAppendingPathComponent:@"textures"];
++        [fm createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil];
++        if (![fm copyItemAtPath:u.path toPath:[to stringByAppendingPathComponent:u.lastPathComponent] error:&e])
++            [self say:@"The texture pack could not be installed" text:e.localizedDescription];
++        if (scoped) [u stopAccessingSecurityScopedResource];
++        [self choosePage:3];
++        return;
++    }
++    NSString* files = [u.path stringByAppendingPathComponent:@"files"];
++    NSString* ini = [u.path stringByAppendingPathComponent:@"mod.ini"];
++    if (![fm fileExistsAtPath:files] && ![fm fileExistsAtPath:ini]) {
++        [self say:@"This is not a mod folder" text:@"Choose the folder that has a files folder or a mod.ini inside."];
++    } else {
++        NSString* mods = [docs_dir() stringByAppendingPathComponent:@"mods"];
++        [fm createDirectoryAtPath:mods withIntermediateDirectories:YES attributes:nil error:nil];
++        if (![fm copyItemAtPath:u.path toPath:[mods stringByAppendingPathComponent:u.lastPathComponent] error:&e])
++            [self say:@"The mod could not be installed" text:e.localizedDescription];
++    }
++    if (scoped) [u stopAccessingSecurityScopedResource];
++    [self choosePage:3];
++}
++@end
++
++/* ---- shown until Play ---- */
++void ios_launcher(void) {
++    @autoreleasepool {
++        UIWindowScene* scene = nil;
++        for (int i = 0; i < 500 && !scene; i++) {  /* the scene can connect after SDL_main started */
++            for (UIScene* s in UIApplication.sharedApplication.connectedScenes)
++                if ([s isKindOfClass:[UIWindowScene class]]) scene = (UIWindowScene*)s;
++            if (!scene) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
++        }
++        if (!scene) {
++            rt_log("[launcher] no window scene: straight to the game");
++            return;
++        }
++        UIWindow* w = [[UIWindow alloc] initWithWindowScene:scene];
++        SRLauncher* vc = [SRLauncher new];
++        w.rootViewController = vc;
++        [w makeKeyAndVisible];
++        rt_log("[launcher] open");
++        BOOL a_free = NO, move_free = YES;
++        NSUInteger pads = NSUIntegerMax;
++        while (!vc.done) {
++            @autoreleasepool {
++                /* both modes, as SDL's own event pump: scrolling runs in the tracking mode */
++                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.004, false);
++                CFRunLoopRunInMode((__bridge CFRunLoopMode)UITrackingRunLoopMode, 0.002, false);
++                NSArray<GCController*>* list = GCController.controllers;
++                if (list.count != pads) {
++                    pads = list.count;
++                    vc.padHint.text = pads ? [NSString stringWithFormat:@"%@ · press A to play", list.firstObject.vendorName ?: @"Controller"] : @"";
++                    if (vc.page == 2) [vc refresh];
++                }
++                GCExtendedGamepad* g = list.firstObject.extendedGamepad;
++                if (!g || vc.presentedViewController) continue;
++                BOOL a = g.buttonA.isPressed || g.buttonMenu.isPressed;
++                if (!a) a_free = YES;
++                else if (a_free) {
++                    a_free = NO;
++                    [vc play];
++                }
++                int dir = g.dpad.down.isPressed ? 1 : g.dpad.up.isPressed ? -1 : 0;
++                if (!dir) move_free = YES;
++                else if (move_free) {
++                    int n = (int)vc.names.count;
++                    move_free = NO;
++                    [vc choosePage:(vc.page + dir + n) % n];
++                }
++            }
++        }
++        rt_log("[launcher] play: %d%%, sharpness %d", g_settings.res_pct, g_settings.sharpness);
++        w.hidden = YES;
++        w.rootViewController = nil;
++        w.windowScene = nil;
++    }
++}
+diff --git a/runtime/src/platform/ios/ios_scene.m b/runtime/src/platform/ios/ios_scene.m
+index b9af88e..3b94d40 100644
+--- a/runtime/src/platform/ios/ios_scene.m
++++ b/runtime/src/platform/ios/ios_scene.m
+@@ -4,7 +4,9 @@
+  * scenes and makes a plain UIWindow, which stays invisible without a scene. Info.plist declares one window
+  * scene (tools/ios_build.py); render_vk.c calls ios_attach_window() after SDL_CreateWindow, on the main thread. */
+ #import <UIKit/UIKit.h>
++#import <QuartzCore/QuartzCore.h>
+ #include <SDL.h>
++#include <stdlib.h>
+ #include <SDL_syswm.h>
+ #include "runtime.h"
+ 
+@@ -34,3 +36,93 @@ void ios_attach_window(SDL_Window* win) {
+                (double)w.screen.nativeScale);
+     }
+ }
++
++/* Apple's Metal performance HUD. Info.plist's MetalHudEnabled alone did not show it on an iPhone 18 Pro Max, so
++ * also the other documented ways: the environment and user default, set before main() (before the first Metal
++ * device), then the property of the layer the game draws on. */
++int ios_hud_wanted(void) {  /* on unless turned off on the start screen (ios_launcher.m) */
++    NSNumber* v = [NSUserDefaults.standardUserDefaults objectForKey:@"SRMetalHUD"];
++    return v == nil || v.boolValue;
++}
++
++static void hud_setup(int on) {
++    NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
++    for (NSString* key in @[ @"MetalHUDForceEnabled", @"MetalForceHudEnabled" ]) {
++        if (on) [d setBool:YES forKey:key];
++        else [d removeObjectForKey:key];
++    }
++    setenv("MTL_HUD_ENABLED", on ? "1" : "0", 1);
++}
++
++void ios_hud_want(int on) {
++    [NSUserDefaults.standardUserDefaults setBool:on != 0 forKey:@"SRMetalHUD"];
++    hud_setup(on);
++}
++
++__attribute__((constructor)) static void hud_early(void) {
++    @autoreleasepool {
++        hud_setup(ios_hud_wanted());
++    }
++}
++
++static int hud_on_layers(CALayer* l, int on) {
++    int n = 0;
++    if ([l isKindOfClass:[CAMetalLayer class]]) {
++        ((CAMetalLayer*)l).developerHUDProperties = on ? @{@"mode" : @"default"} : @{};
++        n++;
++    }
++    for (CALayer* s in l.sublayers) n += hud_on_layers(s, on);
++    return n;
++}
++
++void ios_show_hud(SDL_Window* win) {
++    @autoreleasepool {
++        SDL_SysWMinfo info;
++        SDL_VERSION(&info.version);
++        if (!SDL_GetWindowWMInfo(win, &info)) return;
++        int on = ios_hud_wanted();
++        int n = hud_on_layers(info.info.uikit.window.layer, on);
++        rt_log("[ios] Metal HUD %s on %d layer(s)", on ? "asked for" : "off", n);
++    }
++}
++
++/* Keep the window filling the scene. At launch the scene can still be portrait, and a window whose frame was
++ * set by hand is not resized when the scene turns to landscape: the picture then covers only part of the screen.
++ * Called from the main thread's event pump; returns 1 when the size changed (the swapchain must be remade). */
++int ios_fit_window(SDL_Window* win) {
++    @autoreleasepool {
++        static CFTimeInterval next_check, next_ask;
++        CFTimeInterval now = CACurrentMediaTime();
++        if (now < next_check) return 0;
++        next_check = now + 0.1;
++        SDL_SysWMinfo info;
++        SDL_VERSION(&info.version);
++        if (!SDL_GetWindowWMInfo(win, &info)) return 0;
++        UIWindow* w = info.info.uikit.window;
++        UIWindowScene* scene = w.windowScene;
++        if (!scene || scene.activationState != UISceneActivationStateForegroundActive) return 0;
++        CGRect b = scene.coordinateSpace.bounds;
++        if (b.size.height > b.size.width) {
++            if (now >= next_ask) {
++                next_ask = now + 1.0;
++                [w.rootViewController setNeedsUpdateOfSupportedInterfaceOrientations];
++                UIWindowSceneGeometryPreferencesIOS* g = [[UIWindowSceneGeometryPreferencesIOS alloc]
++                    initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
++                [scene requestGeometryUpdateWithPreferences:g errorHandler:^(NSError* e) {
++                    rt_log("[ios] landscape request: %s", e.localizedDescription.UTF8String);
++                }];
++            }
++            return 0;
++        }
++        UIView* v = w.rootViewController.view;
++        if (CGRectEqualToRect(w.frame, b) && (!v || CGSizeEqualToSize(v.bounds.size, b.size))) return 0;
++        rt_log("[ios] refit: window %.0f x %.0f at %.0f,%.0f -> scene %.0f x %.0f", w.frame.size.width,
++               w.frame.size.height, w.frame.origin.x, w.frame.origin.y, b.size.width, b.size.height);
++        w.frame = b;
++        v.frame = w.bounds;
++        [v setNeedsLayout];
++        [w layoutIfNeeded];
++        [v layoutIfNeeded];
++        return 1;
++    }
++}
+diff --git a/runtime/src/rel.c b/runtime/src/rel.c
+index 21f3a70..42cda34 100644
+--- a/runtime/src/rel.c
++++ b/runtime/src/rel.c
+@@ -35,6 +35,13 @@ static const RecompModule* find_module(uint32_t m) {
+     return 0;
+ }
+ 
++#ifdef SR_IOS
++/* the opening movie has been shown (its module was unlinked), or a stage started: si.c stops skipping */
++static int g_intro_over;
++static uint32_t g_movie_id;
++int rel_intro_over(void) { return g_intro_over; }
++#endif
++
+ void hle_OSLink(Cpu* c) {
+     uint32_t m = c->r[3], bss = c->r[4];
+     const RecompModule* r = find_module(m);
+@@ -51,6 +58,10 @@ void hle_OSLink(Cpu* c) {
+         g_special = !strcmp(r->name, "stage40D");
+         settings_hold_view(1);  /* a screen change during the stage applies after it (settings.c) */
+     }
++#ifdef SR_IOS
++    if (!strncmp(r->name, "stage", 5)) g_intro_over = 1;
++    if (!strcmp(r->name, "movieD")) g_movie_id = r->id;
++#endif
+     if (!strcmp(r->name, "_Main")) game_mods_linked();  /* Sonic Riders' gameplay options; Heroes has none yet */
+     c->r[3] = 1;
+ }
+@@ -63,6 +74,9 @@ void hle_OSUnlink(Cpu* c) {
+         g_stage_id = 0;
+         settings_hold_view(0);
+     }
++#ifdef SR_IOS
++    if (g_movie_id && ld32(m + 0x00) == g_movie_id) g_intro_over = 1;
++#endif
+     rt_log("[rel] OSUnlink(%08X): module %u%s%s", m, ld32(m + 0x00), g_linked_mod ? ", last linked " : "",
+            g_linked_mod ? g_linked_mod->name : "");
+     c->r[3] = 1;
+diff --git a/runtime/src/settings.c b/runtime/src/settings.c
+index 9bee833..3522f31 100644
+--- a/runtime/src/settings.c
++++ b/runtime/src/settings.c
+@@ -27,7 +27,8 @@ const char* settings_screen_name(int mode) {
+ }
+ 
+ const char* settings_resolution_name(int res) {
+-    static const char* const names[RES_MODES] = {"1x (640x528, fastest)", "1.5x (960x792)", "2x (1280x1056)"};
++    static const char* const names[RES_MODES] = {"1x (640x528, fastest)", "1.5x (960x792)", "2x (1280x1056)",
++    };
+     return res >= 0 && res < RES_MODES ? names[res] : "?";
+ }
+ 
+@@ -44,7 +45,23 @@ const char* settings_framerate_name(int mode) {
+     return mode >= 0 && mode < FR_MODES ? names[mode] : "?";
+ }
+ 
+-float settings_internal_scale(void) { return g_settings.resolution == RES_2X ? 2.0f : g_settings.resolution == RES_1_5X ? 1.5f : 1.0f; }
++#ifdef SR_IOS
++const QualityPreset k_quality[QUALITY_PRESETS] = {{"Supersampled", 109, 0}, {"Native", 100, 0}, {"Quality", 67, 40},
++                                                  {"Balanced", 58, 50}, {"Performance", 50, 60}, {"Ultra Performance", 36, 70}};
++int settings_quality(void) {
++    for (int i = 0; i < QUALITY_PRESETS; i++)
++        if (g_settings.res_pct == k_quality[i].pct && g_settings.sharpness == k_quality[i].sharp) return i;
++    return -1;
++}
++#endif
++
++float settings_internal_scale(void) {
++#ifdef SR_IOS
++    float s = g_settings.res_pct >= RES_PCT_MAX ? 3.0f : 2.75f * (float)g_settings.res_pct / 100.0f;
++    return s < 1.0f ? 1.0f : s;
++#endif
++    return g_settings.resolution == RES_2X ? 2.0f : g_settings.resolution == RES_1_5X ? 1.5f : 1.0f;
++}
+ 
+ /* an aspect from 4:3 to 32:9, rounded so the EFB is a whole number of
+  * (even) pixels wide: 640 x k */
+@@ -109,6 +126,11 @@ int settings_handheld_pc(void) {
+ }
+ 
+ void settings_load(void) {
++#ifdef SR_IOS
++    g_settings.res_pct = 100;
++    g_settings.borders = BORDERS_GLOW;
++    g_settings.hd_tex = 1;
++#endif
+     FILE* f = fopen(platform_settings_path(), "r");
+     if (f) {
+         char line[128];
+@@ -139,6 +161,13 @@ void settings_load(void) {
+             else if (!strcmp(line, "update_check")) g_settings.update_check = v != 0;
+             else if (!strcmp(line, "modern_controls")) g_settings.modern_controls = v != 0;
+             else if (!strcmp(line, "cam_speed") && v >= CAM_SPEED_MIN && v <= CAM_SPEED_MAX) g_settings.cam_speed = v;
++#ifdef SR_IOS
++            else if (!strcmp(line, "res_pct") && v >= RES_PCT_MIN && v <= RES_PCT_MAX) g_settings.res_pct = v;
++            else if (!strcmp(line, "borders") && v >= 0 && v < BORDERS_MODES) g_settings.borders = v;
++            else if (!strcmp(line, "hd_tex")) g_settings.hd_tex = v != 0;
++            else if (!strcmp(line, "dump_tex")) g_settings.dump_tex = v != 0;
++            else if (!strcmp(line, "skip_intro")) g_settings.skip_intro = v != 0;
++#endif
+             else if (!strcmp(line, "special_steer") && v >= SPECIAL_STEER_MIN && v <= 100) g_settings.special_steer = v;
+         }
+         fclose(f);
+@@ -148,6 +177,11 @@ void settings_load(void) {
+         g_settings.screen = SCREEN_FIT;
+         g_settings.fullscreen = 1;
+     }
++#ifdef SR_IOS
++    else {  /* our build, first run: fill the phone's screen at its own resolution */
++        g_settings.screen = SCREEN_FIT;
++    }
++#endif
+     const char* fr = getenv("SR_FRAMERATE");  /* testing: 0 = 60 fps, 1 = Auto, 2 = 30 fps (not saved unless changed in the menu) */
+     if (fr && atoi(fr) >= 0 && atoi(fr) < FR_MODES) g_settings.framerate = atoi(fr);
+     const char* pf = getenv("SR_FPS");  /* testing: the PC picture rate (pc_fps; 0 = the game's, -1 = unlimited) */
+@@ -227,5 +261,9 @@ void settings_apply(void) {
+             g_settings.bloom, g_settings.grade_bright, g_settings.grade_contrast, g_settings.grade_sat, g_settings.grade_warm,
+             g_settings.char_light, g_settings.pc_fps, g_settings.pad_background, g_settings.sharpness, g_settings.update_check,
+             g_settings.modern_controls, g_settings.cam_speed, g_settings.special_steer);
++#ifdef SR_IOS
++    fprintf(f, "res_pct=%d\nborders=%d\nhd_tex=%d\ndump_tex=%d\nskip_intro=%d\n", g_settings.res_pct, g_settings.borders,
++            g_settings.hd_tex, g_settings.dump_tex, g_settings.skip_intro);
++#endif
+     fclose(f);
+ }
+diff --git a/runtime/src/settings.h b/runtime/src/settings.h
+index 5ffe5ec..ba24ee2 100644
+--- a/runtime/src/settings.h
++++ b/runtime/src/settings.h
+@@ -36,8 +36,25 @@ typedef struct Settings {
+     int modern_controls; /* Sonic Heroes: L/R switch the leader (X/Y), right stick turns the camera (L/R) (si.c) */
+     int cam_speed;      /* Sonic Heroes: camera turn and tilt speed in percent (CAM_SPEED_MIN..MAX, 100 = the game's) */
+     int special_steer;  /* Sonic Heroes: main stick range in special stages, percent (SPECIAL_STEER_MIN..100; si.c) */
++#ifdef SR_IOS
++    int res_pct;        /* our build: internal resolution in percent of the phone's screen (replaces `resolution`) */
++    int borders;        /* BORDERS_*: what fills the sides of a 16:9 or 4:3 picture */
++    int hd_tex;         /* use the texture pack in Documents/textures (ios_art.m) */
++    int dump_tex;       /* save the game's textures to Documents/textures_export */
++    int skip_intro;     /* press START for the player until the opening movie is over (si.c) */
++#endif
+ } Settings;
+ 
++#ifdef SR_IOS
++/* 100 = 2.75x: the 480 lines shown become 1320, a Pro Max screen 1:1. 36 = the GameCube's own, 109 = 3x */
++enum { RES_PCT_MIN = 36, RES_PCT_MAX = 109 };
++enum { QUALITY_PRESETS = 6 };
++enum { BORDERS_OFF, BORDERS_GLOW, BORDERS_PICTURE, BORDERS_MODES };
++typedef struct QualityPreset { const char* name; int pct, sharp; } QualityPreset;
++extern const QualityPreset k_quality[QUALITY_PRESETS];
++int settings_quality(void);  /* the preset in use, -1 = custom */
++#endif
++
+ enum { FR_60, FR_AUTO, FR_30, FR_MODES };
+ enum { PC_FPS_UNLIMITED = -1 };
+ /* the PC frame rate presets (F1 > Performance): 30 = the game's 30 fps mode, 60 = as the game draws,
+diff --git a/runtime/src/si.c b/runtime/src/si.c
+index 6ec7e0f..47eec7c 100644
+--- a/runtime/src/si.c
++++ b/runtime/src/si.c
+@@ -51,6 +51,22 @@ static void modern_tilt(int ch, const GcPad* p) {
+     g_cam_pitch_in = dy > 0x18 || dy < -0x18 ? dy : 0;
+ }
+ 
++#ifdef SR_IOS
++/* setting skip_intro: START tapped for the player (5 of every 30 fields) from power-on until the opening movie
++ * is over; a minute at most, and the player's own first press ends it */
++static void skip_intro(int ch, GcPad* p) {
++    static int over;
++    int rel_intro_over(void);
++    if (over || ch != 0) return;
++    uint32_t f = vi_field_count();
++    if (!g_settings.skip_intro || rel_intro_over() || f > 3600 || p->buttons) {
++        over = 1;
++        return;
++    }
++    if (f > 120 && f % 30 < 5) p->buttons |= 0x1000;
++}
++#endif
++
+ static void get_pad(int ch, GcPad* p) {
+     int ppc_detclock(void); int perftest_on(void); void perftest_pad(GcPad* p);
+     if (perftest_on()) perftest_pad(p);  /* SR_PERFTEST: no controllers (perftest.c) */
+@@ -68,6 +84,9 @@ static void get_pad(int ch, GcPad* p) {
+             modern_tilt(ch, p);
+             modern_controls(p);
+         }
++#ifdef SR_IOS
++        skip_intro(ch, p);
++#endif
+     }
+ }
+ 
+diff --git a/tools/ios_build.py b/tools/ios_build.py
+index 18e8f7e..7d18b1c 100644
+--- a/tools/ios_build.py
++++ b/tools/ios_build.py
+@@ -18,7 +18,7 @@ MIN_IOS = "16.0"
+ SDK = "iphoneos"
+ FRAMEWORKS = ["UIKit", "Foundation", "QuartzCore", "Metal", "IOSurface", "CoreGraphics", "CoreFoundation",
+               "AVFoundation", "AudioToolbox", "CoreAudio", "CoreMotion", "CoreHaptics", "GameController",
+-              "CoreBluetooth", "IOKit",
++              "CoreBluetooth", "IOKit", "UniformTypeIdentifiers", "ImageIO",
+               "OpenGLES"]  # SDL2's UIKit video code refers to EAGL even when we render with Vulkan
+ 
+ 
+@@ -183,6 +183,7 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+   <key>UISupportedInterfaceOrientations~ipad</key>
+   <array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+   <key>UIFileSharingEnabled</key><true/>
++  <key>MetalHudEnabled</key><true/>
+   <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+   <key>GCSupportsControllerUserInteraction</key><true/>
+   <key>GCSupportedGameControllers</key>
