@@ -304,7 +304,15 @@ jobs:
           stage() { echo "== $1" | tee /dev/fd/3; }
           stage "tools"
           xcodebuild -version
-          brew install ninja shaderc
+          if ! command -v ninja >/dev/null; then
+            python3 -m venv /tmp/nv && /tmp/nv/bin/pip install -q ninja
+            export PATH="$PATH:/tmp/nv/bin"
+          fi
+          for d in "${ANDROID_NDK_LATEST_HOME:-}" "${ANDROID_NDK_HOME:-}" "$HOME"/Library/Android/sdk/ndk/*; do
+            if [ -x "$d/shader-tools/darwin-x86_64/glslc" ]; then export PATH="$PATH:$d/shader-tools/darwin-x86_64"; break; fi
+          done
+          if ! command -v glslc >/dev/null; then stage "glslc from Homebrew (slow)"; brew install shaderc; fi
+          stage "helpers ready: $(command -v ninja) $(command -v glslc)"
           cat > /tmp/gettools.py <<'X'
           import json, os, sys
           sys.path.insert(0, "tools")
