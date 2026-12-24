@@ -55,6 +55,38 @@ jobs:
                int w = (int)g_ext.width, h = (int)g_ext.height;
                if (!w) SDL_Vulkan_GetDrawableSize(g_win, &w, &h);
                while (SDL_PollEvent(&e)) {
+          diff --git a/runtime/src/platform/host/input_sdl.c b/runtime/src/platform/host/input_sdl.c
+          index 92401c3..de89ac2 100644
+          --- a/runtime/src/platform/host/input_sdl.c
+          +++ b/runtime/src/platform/host/input_sdl.c
+          @@ -50,7 +50,11 @@ static uint8_t axis8(int v, int range) {  /* SDL axis -> GameCube 0x80 +- range
+            * move the cursor from about 20 of 100 and repeat fast while it is held, so with the old 12% square
+            * dead zone (which jumped straight to 12) a light touch on a loose pad stick raced through menus.
+            * A full push still gives the full range. */
+          +#ifdef SR_IOS
+          +#define STICK_DEAD 0.12  /* our build: Hall-effect sticks (EasySMX) rest close to centre */
+          +#else
+           #define STICK_DEAD 0.25
+          +#endif
+           static void stick8(int x, int y, uint8_t* ox, uint8_t* oy) {
+               double fx = x / 32767.0, fy = -y / 32767.0, m = sqrt(fx * fx + fy * fy);
+               if (m <= STICK_DEAD) return;
+          @@ -216,6 +220,15 @@ static void read_gamepad(SDL_GameController* c, int port, GcPad* p) {
+                       if (analog) *analog = 255;
+                   }
+               }
+          +#ifdef SR_IOS
+          +    /* our build: LB, which the default map leaves free, presses L and R together (the touch L+R button) */
+          +    int lb_used = 0;
+          +    for (int i = 0; i < IN_PADS; i++) lb_used |= g_padsrc[i] == SDL_CONTROLLER_BUTTON_LEFTSHOULDER;
+          +    if (!lb_used && SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) {
+          +        p->buttons |= B_L | B_R;
+          +        p->trig_l = p->trig_r = 255;
+          +    }
+          +#endif
+               static int rumbling[PORTS];
+               if (g_rumble[port] != rumbling[port]) {
+                   rumbling[port] = g_rumble[port];
           diff --git a/runtime/src/platform/ios/ios_scene.m b/runtime/src/platform/ios/ios_scene.m
           index b9af88e..e235a38 100644
           --- a/runtime/src/platform/ios/ios_scene.m
@@ -112,6 +144,18 @@ jobs:
           +        return 1;
           +    }
           +}
+          diff --git a/tools/ios_build.py b/tools/ios_build.py
+          index 18e8f7e..8b16689 100644
+          --- a/tools/ios_build.py
+          +++ b/tools/ios_build.py
+          @@ -183,6 +183,7 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+             <key>UISupportedInterfaceOrientations~ipad</key>
+             <array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+             <key>UIFileSharingEnabled</key><true/>
+          +  <key>MetalHudEnabled</key><true/>
+             <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+             <key>GCSupportsControllerUserInteraction</key><true/>
+             <key>GCSupportedGameControllers</key>
           PATCH_END
           git apply --verbose "$RUNNER_TEMP/iphone.patch"
       - name: Get the program files
